@@ -1421,8 +1421,8 @@ fn split_exit(
 
 /// A part of a few uatom can be turned into 0 by the chain's rounding on a slashed validator, which would fail
 /// the whole call (a tokenization or an undelegation): fold such parts into one with room (the user gets at
-/// most a few uatom less). Parts with no room to take the dust are dropped with it only in `RedeemToShares`
-/// (the caller refuses an empty result); `SubmitUnbonding` keeps its parts when nothing can take them.
+/// most a few uatom less). Dust that no part has room for is dropped. `RedeemToShares` refuses an empty result;
+/// `SubmitUnbonding` keeps its parts when all of them are dust, and otherwise owes only what it undelegates.
 fn fold_dust(parts: &mut Vec<(String, Uint128)>, delegations: &[(String, Uint128)]) {
     let floor = Uint128::new(MIN_TOKENIZE_PART);
     let mut dust = Uint128::zero();

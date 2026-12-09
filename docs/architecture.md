@@ -98,7 +98,8 @@ All messages below are implemented and covered by unit tests, invariant tests an
   computed by queries before the messages are sent, and `WithdrawDelegatorReward` goes first.
 - `SubmitUnbonding {}`: if `epoch_secs` have passed since the last submit and the batch is not empty, computes
   `atom_expected = burned x pool_value / supply_eff` and sends `Undelegate` to validators in proportion to stake
-  (at most one per validator). The batch becomes `Unbonding`, `mature_at = now + unbonding_secs`, and a new batch
+  (at most one per validator; in `pack` mode parts under 10 uatom that no other part has room for are left delegated, and
+  `atom_expected` is then the sum of what is actually undelegated, at most 9 uatom per dropped part less). The batch becomes `Unbonding`, `mature_at = now + unbonding_secs`, and a new batch
   opens. If `atom_expected` exceeds total delegations the call is rejected (`InsufficientDelegations`).
 - `FinalizeBatch { batch_id }`: 60 seconds after that batch's `mature_at`, finalizes *all* batches that matured at least 60 seconds ago in one call (the
   order and the caller do not affect the result; a batch that matured moments ago waits for the next call), records `atom_received` (see section 8), moves them to `Matured`
