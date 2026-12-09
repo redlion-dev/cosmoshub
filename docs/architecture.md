@@ -201,15 +201,20 @@ it with `SetMode { mode }`, in either direction, without changing the code; swit
 In `pack` mode:
 
 - new ATOM (`Deposit`), harvested rewards and swept fees go to the leader;
-- the weights of the other validators are floors: an exit may not take a validator below `weight_bps` of the stake
-  that remains after the exit (a validator that is not listed has floor 0);
+- the weights of the other validators are floors for the stake that did not come in through LSM: the steps after the
+  inflow step do not take a validator below `weight_bps` of the stake that remains after the exit (a validator that
+  is not listed has floor 0); the inflow step returns LSM stake and ignores the floor;
 - `DepositTokenizedShares` accepts stake at any listed validator, without the 20% overweight band of the balanced mode
   (only `max_tvl` limits it); stake that came in at a non-leader validator is recorded in `LSM_INFLOW`;
 - an exit (`RedeemToShares` and `SubmitUnbonding`, through `rate::split_pack`) takes, in this order: the recorded LSM
   inflow, largest first and at most what the validator holds; then the stake above the floors, largest excess first
   (ties by validator name); then the leader; then whatever is left of the others. A tokenized-share deposit followed by
-  an immediate exit is therefore a wash for the validator, which is what keeps a deposit from moving the pool's
-  exposure to a validator that is about to be slashed. A small exit takes little from the leader, so a user who leaves
+  an immediate exit is therefore a wash for the validator when that validator holds the largest inflow (or the only
+  one); when another validator holds more inflow, that one is served first and the deposit stays where it came in.
+  A holder who knows in advance that a pack validator will be slashed can use this to hand part of that slash to the
+  other holders, at most the slash fraction (5% for a double sign) of the stake he brings in and never more than
+  `max_tvl` allows. It cannot be closed in the pool: liATOM is transferable, so any rule that follows the depositor
+  can be bypassed by a second address. This is accepted, like the next one. A small exit takes little from the leader, so a user who leaves
   just before a leader slash avoids part of it; this is accepted;
 - `Rebalance` is refused (`NotInBalancedMode`): the pack is never redelegated. Note that after a `Rebalance` the chain
   refuses every tokenization at the validators involved until the redelegation matures (the staking module rule

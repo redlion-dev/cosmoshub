@@ -819,6 +819,9 @@ fn execute_submit_unbonding(deps: DepsMut, env: Env) -> Result<Resp, ContractErr
             parts = before;
         }
     }
+    // Dust that no part had room for stays delegated (it is rounding in the pool's favour, like in the instant
+    // exit). The batch owes what it really undelegates; owing more would read as a slash at settlement.
+    let atom_expected = parts.iter().map(|(_, a)| *a).sum::<Uint128>();
     consume_inflow(deps.storage, &cfg, &parts, &pool.delegations)?;
     let mut res = Response::new();
     let mut after = pool.delegations.clone();
