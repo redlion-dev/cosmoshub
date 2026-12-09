@@ -4,16 +4,16 @@ use cosmwasm_std::entry_point;
 use cosmwasm_std::{
     coin, from_json, to_json_binary, BankMsg, Binary, Coin, CosmosMsg, Decimal, Deps, DepsMut, DistributionMsg, Env,
     MessageInfo,
-    Reply, Response, StakingMsg, StdError, StdResult, SubMsg, Timestamp, Uint128,
+    Order, Reply, Response, StakingMsg, StdError, StdResult, SubMsg, Timestamp, Uint128,
 };
 
 use crate::error::ContractError;
-use crate::msg::{ExchangeRateResponse, ExecuteMsg, InstantiateMsg, PoolResponse, QueryMsg};
+use crate::msg::{ExchangeRateResponse, ExecuteMsg, InstantiateMsg, MigrateMsg, PoolResponse, QueryMsg};
 use crate::rate::{self, validate_weights};
 use crate::state::{
-    Batch, BatchStatus, Config, PauseMode, ValidatorWeight, BATCHES, CLAIMS, CONFIG, CURRENT_BATCH,
+    Batch, BatchStatus, Config, Mode, PauseMode, ValidatorWeight, BATCHES, CLAIMS, CONFIG, CURRENT_BATCH,
     FEE_REPLY_ID, FINALIZE_DELAY_SECS, LSM_OVERWEIGHT_BAND_BPS, LSM_REPLY_ID, MAX_VALIDATORS, MAX_VALIDATOR_COMMISSION_PERCENT, MIN_TOKENIZE_PART, TOKENIZE_REPLY_ID, LAST_SUBMIT, ROUNDING_TOLERANCE_PER_UNDELEGATE, MAX_FEE_BPS, OWED_TO_REDEEMERS, PENDING_LIATOM, SHORTFALL_GRACE_SECS, SUBDENOM,
-    UNBONDING, VALIDATORS,
+    UNBONDING, VALIDATORS, CONTRACT_VERSION, LSM_INFLOW,
 };
 use crate::lsm;
 use crate::tokenfactory::{self, full_denom, TokenFactoryMsg};
@@ -99,8 +99,10 @@ pub fn instantiate(
         pause: None,
         liatom_denom: liatom_denom.clone(),
         bond_denom: bond_denom.clone(),
+        mode: Mode::Balanced,
     };
     CONFIG.save(deps.storage, &cfg)?;
+    CONTRACT_VERSION.save(deps.storage, &env!("CARGO_PKG_VERSION").to_string())?;
     VALIDATORS.save(deps.storage, &validators)?;
     OWED_TO_REDEEMERS.save(deps.storage, &Uint128::zero())?;
     PENDING_LIATOM.save(deps.storage, &Uint128::zero())?;
@@ -129,6 +131,22 @@ pub fn instantiate(
         .add_attribute("action", "instantiate")
         .add_attribute("liatom_denom", liatom_denom)
         .add_attribute("seed", seed.amount))
+}
+
+/// Moves state written by an earlier code version to this one. Today that is only code 849, whose `Config` has
+/// no `mode`: reading it gives `balanced` (the behaviour it always had), and it is written back so the field
+/// is stored from now on. Nothing else changes; stake is not moved.
+#[cfg_attr(not(feature = "library"), entry_point)]
+pub fn migrate(deps: DepsMut, _env: Env, _msg: MigrateMsg) -> Result<Resp, ContractError> {
+    let cfg = CONFIG.load(deps.storage)?;
+    CONFIG.save(deps.storage, &cfg)?;
+    let from = CONTRACT_VERSION.may_load(deps.storage)?.unwrap_or_else(|| "unrecorded".to_string());
+    CONTRACT_VERSION.save(deps.storage, &env!("CARGO_PKG_VERSION").to_string())?;
+    Ok(Response::new()
+        .add_attribute("action", "migrate")
+        .add_attribute("from_version", from)
+        .add_attribute("to_version", env!("CARGO_PKG_VERSION"))
+        .add_attribute("mode", if cfg.mode == Mode::Pack { "pack" } else { "balanced" }))
 }
 
 #[cfg_attr(not(feature = "library"), entry_point)]
@@ -182,6 +200,7 @@ pub fn execute(
             max_tvl,
         ),
         ExecuteMsg::Rebalance { min_move } => execute_rebalance(deps, env, info, min_move),
+        ExecuteMsg::SetMode { mode } => execute_set_mode(deps, info, mode),
         ExecuteMsg::Pause { mode } => set_pause(deps, info, Some(mode)),
         ExecuteMsg::Unpause {} => set_pause(deps, info, None),
         ExecuteMsg::ProposeAdmin { new_admin } => propose_admin(deps, info, new_admin),
@@ -254,7 +273,7 @@ fn execute_deposit(deps: DepsMut, env: Env, info: MessageInfo) -> Result<Resp, C
     )?;
 
     let validators = VALIDATORS.load(deps.storage)?;
-    let validator = rate::pick_validator(&validators, &pool.delegations, funds.amount)
+    let validator = new_stake_target(&cfg, &validators, &pool.delegations, funds.amount)
         .ok_or(ContractError::InvalidWeights {})?;
 
     // Delegating pays this validator's pending rewards to the balance; collect them right away.
@@ -389,10 +408,21 @@ fn reply_tokenized_shares(deps: DepsMut, env: Env, msg: Reply) -> Result<Resp, C
         u128::from(p.weight_bps) * (10_000 + LSM_OVERWEIGHT_BAND_BPS),
         10_000u128 * 10_000u128,
     );
-    if after > max_stake {
+    // Pack mode has no such limit: the pack's weights are floors, only the pool cap bounds a deposit.
+    if cfg.mode == Mode::Balanced && after > max_stake {
         return Err(ContractError::ValidatorOverweight { validator: p.validator, after, max_stake });
     }
     let minted = rate::mint_amount(deposited, p.supply, p.pool_value)?;
+    // Pack mode: mark the stake as having just come in, so an exit takes it first (the leader is not marked:
+    // it is where new stake is meant to be).
+    if cfg.mode == Mode::Pack {
+        let leader = VALIDATORS.load(deps.storage)?.first().map(|w| w.validator.clone());
+        if leader.as_deref() != Some(p.validator.as_str()) {
+            LSM_INFLOW.update(deps.storage, &p.validator, |old| -> StdResult<_> {
+                Ok(old.unwrap_or_default().checked_add(deposited)?)
+            })?;
+        }
+    }
     Ok(Response::new()
         .add_message(tokenfactory::mint(&cfg.liatom_denom, minted, &p.sender))
         .add_attribute("action", "deposit_tokenized_shares_minted")
@@ -429,34 +459,17 @@ fn execute_redeem_to_shares(
     }
     // Taken from every validator in proportion to its stake, like a batch: the leaver cannot choose a
     // healthy validator and leave the holders who stay with one that is about to be slashed.
-    let mut parts = rate::split_by_stake(amount, &pool.delegations).ok_or(
+    let mut parts = split_exit(deps.as_ref(), &cfg, amount, &pool.delegations).ok_or(
         ContractError::InsufficientDelegations { needed: amount, delegated: pool.delegated },
     )?;
     // A part of a few uatom can be turned into 0 by the chain's rounding on a slashed validator, which
     // would fail the whole exit: fold such parts into one with room (the user gets at most a few uatom less).
-    let floor = Uint128::new(MIN_TOKENIZE_PART);
-    let mut dust = Uint128::zero();
-    parts.retain(|(_, p)| {
-        if *p < floor {
-            dust += *p;
-            false
-        } else {
-            true
-        }
-    });
-    if !dust.is_zero() {
-        for (v, p) in parts.iter_mut() {
-            let stake = pool.delegations.iter().find(|(d, _)| d == v).map(|(_, a)| *a).unwrap_or_default();
-            if stake - *p >= dust {
-                *p += dust;
-                break;
-            }
-        }
-    }
+    fold_dust(&mut parts, &pool.delegations);
     if parts.is_empty() {
         return Err(ContractError::ExitTooSmall { amount, min: cfg.min_deposit });
     }
 
+    consume_inflow(deps.storage, &cfg, &parts, &pool.delegations)?;
     let mut res = Response::new().add_message(tokenfactory::burn_own(&cfg.liatom_denom, funds.amount));
     let mut after = pool.delegations.clone();
     let mut touched: Vec<String> = vec![];
@@ -617,7 +630,7 @@ fn plan_harvest(deps: Deps, env: &Env, cfg: &Config) -> Result<HarvestPlan, Cont
     }
     if !net.is_zero() {
         let validators = VALIDATORS.load(deps.storage)?;
-        let validator = rate::pick_validator(&validators, &pool.delegations, net)
+        let validator = new_stake_target(cfg, &validators, &pool.delegations, net)
             .ok_or(ContractError::InvalidWeights {})?;
         msgs.push(
             StakingMsg::Delegate {
@@ -717,7 +730,10 @@ fn execute_rebalance(
     info: MessageInfo,
     min_move: Option<Uint128>,
 ) -> Result<Resp, ContractError> {
-    only_admin(deps.as_ref(), &info)?;
+    let cfg = only_admin(deps.as_ref(), &info)?;
+    if cfg.mode != Mode::Balanced {
+        return Err(ContractError::NotInBalancedMode {});
+    }
     let weights = VALIDATORS.load(deps.storage)?;
     let delegations: Vec<(String, Uint128)> = deps
         .querier
@@ -725,7 +741,6 @@ fn execute_rebalance(
         .into_iter()
         .map(|d| (d.validator, d.amount.amount))
         .collect();
-    let cfg = CONFIG.load(deps.storage)?;
 
     let moves = rate::plan_rebalance(
         &weights,
@@ -786,13 +801,25 @@ fn execute_submit_unbonding(deps: DepsMut, env: Env) -> Result<Resp, ContractErr
         pool.pool_value,
         pool.effective_supply()?,
     );
-    let parts = rate::split_by_stake(atom_expected, &pool.delegations).ok_or(
+    let parts = split_exit(deps.as_ref(), &cfg, atom_expected, &pool.delegations).ok_or(
         ContractError::InsufficientDelegations {
             needed: atom_expected,
             delegated: pool.delegated,
         },
     )?;
 
+    // Same dust rule as the instant exit, but a batch whose parts are all dust keeps them: the batch must
+    // undelegate something, and the tolerance of the settlement covers a few uatom.
+    // Pack mode only: balanced mode splits in proportion to stake and keeps its behaviour (and its reference model).
+    let mut parts = parts;
+    if cfg.mode == Mode::Pack {
+        let before = parts.clone();
+        fold_dust(&mut parts, &pool.delegations);
+        if parts.is_empty() {
+            parts = before;
+        }
+    }
+    consume_inflow(deps.storage, &cfg, &parts, &pool.delegations)?;
     let mut res = Response::new();
     let mut after = pool.delegations.clone();
     let mut touched: Vec<String> = vec![];
@@ -1016,6 +1043,9 @@ fn execute_update_validators(
     only_admin(deps.as_ref(), &info)?;
     let validators = canonical_weights(&validators);
     validate_weights(&validators)?;
+    if CONFIG.load(deps.storage)?.mode == Mode::Pack {
+        rate::validate_leader(&validators)?;
+    }
     for w in &validators {
         ensure_validator_exists(deps.as_ref(), &w.validator)?;
     }
@@ -1032,6 +1062,22 @@ fn execute_update_validators(
     }
     VALIDATORS.save(deps.storage, &validators)?;
     Ok(Response::new().add_attribute("action", "update_validators"))
+}
+
+/// Switches the mode; stake is not moved. Pack needs a list that starts with its heaviest validator.
+fn execute_set_mode(deps: DepsMut, info: MessageInfo, mode: Mode) -> Result<Resp, ContractError> {
+    let mut cfg = only_admin(deps.as_ref(), &info)?;
+    if mode == Mode::Pack {
+        rate::validate_leader(&VALIDATORS.load(deps.storage)?)?;
+    }
+    if cfg.mode != mode {
+        LSM_INFLOW.clear(deps.storage);
+    }
+    cfg.mode = mode;
+    CONFIG.save(deps.storage, &cfg)?;
+    Ok(Response::new()
+        .add_attribute("action", "set_mode")
+        .add_attribute("mode", if mode == Mode::Pack { "pack" } else { "balanced" }))
 }
 
 fn set_pause(
@@ -1291,8 +1337,21 @@ fn sweep_rewards(
         .filter(|w| unique.iter().any(|v| **v == w.validator))
         .cloned()
         .collect();
-    let (target, already_paid) = match rate::pick_validator(&among_touched, delegations_after, net) {
-        Some(v) => (v, true),
+    let stake_after = |v: &str| -> Uint128 {
+        delegations_after.iter().find(|(d, _)| d == v).map(|(_, a)| *a).unwrap_or_default()
+    };
+    // Pack mode: everything goes to the leader (if it holds stake, so it exists); when the leader was not
+    // touched, delegating to it pays its own rewards, which the second step below collects.
+    let leader = match (cfg.mode, weights.first()) {
+        (Mode::Pack, Some(w)) if !stake_after(&w.validator).is_zero() => Some(w.validator.clone()),
+        _ => None,
+    };
+    let picked = match &leader {
+        Some(l) => Some((l.clone(), unique.iter().any(|v| *v == l))),
+        None => rate::pick_validator(&among_touched, delegations_after, net).map(|v| (v, true)),
+    };
+    let (target, already_paid) = match picked {
+        Some(t) => t,
         // No touched validator is in the weight list (it was removed, or the list names validators the
         // contract holds no stake at). Re-delegate to the touched validator with the most stake: the
         // contract holds stake there, so it exists on the chain, while an untouched weight may have vanished
@@ -1323,6 +1382,90 @@ fn sweep_rewards(
         }
     }
     Ok(msgs)
+}
+
+/// Where new ATOM goes: in balanced mode the validator furthest below its weight, in pack mode the leader
+/// (the first in the list).
+fn new_stake_target(
+    cfg: &Config,
+    weights: &[ValidatorWeight],
+    delegations: &[(String, Uint128)],
+    amount: Uint128,
+) -> Option<String> {
+    match cfg.mode {
+        Mode::Pack => weights.first().map(|w| w.validator.clone()),
+        Mode::Balanced => rate::pick_validator(weights, delegations, amount),
+    }
+}
+
+/// How an exit of `amount` is split over the validators: in proportion to stake (balanced) or pack first.
+fn split_exit(
+    deps: Deps,
+    cfg: &Config,
+    amount: Uint128,
+    delegations: &[(String, Uint128)],
+) -> Option<Vec<(String, Uint128)>> {
+    match cfg.mode {
+        Mode::Balanced => rate::split_by_stake(amount, delegations),
+        Mode::Pack => {
+            let weights = VALIDATORS.load(deps.storage).ok()?;
+            let inflow: Vec<(String, Uint128)> =
+                LSM_INFLOW.range(deps.storage, None, None, Order::Ascending).collect::<StdResult<_>>().ok()?;
+            rate::split_pack(amount, &weights, delegations, &inflow)
+        }
+    }
+}
+
+/// A part of a few uatom can be turned into 0 by the chain's rounding on a slashed validator, which would fail
+/// the whole call (a tokenization or an undelegation): fold such parts into one with room (the user gets at
+/// most a few uatom less). Parts with no room to take the dust are dropped with it only in `RedeemToShares`
+/// (the caller refuses an empty result); `SubmitUnbonding` keeps its parts when nothing can take them.
+fn fold_dust(parts: &mut Vec<(String, Uint128)>, delegations: &[(String, Uint128)]) {
+    let floor = Uint128::new(MIN_TOKENIZE_PART);
+    let mut dust = Uint128::zero();
+    parts.retain(|(_, p)| {
+        if *p < floor {
+            dust += *p;
+            false
+        } else {
+            true
+        }
+    });
+    if !dust.is_zero() {
+        for (v, p) in parts.iter_mut() {
+            let stake = delegations.iter().find(|(d, _)| d == v).map(|(_, a)| *a).unwrap_or_default();
+            if stake - *p >= dust {
+                *p += dust;
+                break;
+            }
+        }
+    }
+}
+
+/// Pack mode: what an exit took from a validator uses up its inflow mark, and a mark never exceeds what the
+/// validator still holds (a slash or a later exit may have cut it).
+fn consume_inflow(
+    storage: &mut dyn cosmwasm_std::Storage,
+    cfg: &Config,
+    parts: &[(String, Uint128)],
+    delegations: &[(String, Uint128)],
+) -> StdResult<()> {
+    if cfg.mode != Mode::Pack {
+        return Ok(());
+    }
+    let marks: Vec<(String, Uint128)> =
+        LSM_INFLOW.range(storage, None, None, Order::Ascending).collect::<StdResult<_>>()?;
+    for (v, mark) in marks {
+        let took = parts.iter().filter(|(n, _)| *n == v).map(|(_, a)| *a).sum::<Uint128>();
+        let held = delegations.iter().filter(|(n, _)| *n == v).map(|(_, a)| *a).sum::<Uint128>();
+        let left = mark.saturating_sub(took).min(held.saturating_sub(took));
+        if left.is_zero() {
+            LSM_INFLOW.remove(storage, &v);
+        } else if left != mark {
+            LSM_INFLOW.save(storage, &v, &left)?;
+        }
+    }
+    Ok(())
 }
 
 /// `delegations` with `amount` added to `validator`.

@@ -187,3 +187,39 @@ The delegation belongs to the contract, not to users. Decision for v1: the contr
 | `max_tvl` | 100 ATOM (`100000000` uatom) for the first launch |
 | Validators in the set | one at launch (weight 10000 bps); later 15-30, at most 10% weight each (a recommendation: the contract checks only that weights are unique, non-zero, sum to 10000 and number at most 50) |
 | Ticker / decimals | `liATOM` / 6 |
+
+## 12. Pack mode and `migrate` (the version after code 849)
+
+Code 849 only knows the balanced mode described above. The next version adds a second mode and a `migrate` entry point.
+It is not deployed yet; the source in this repository is that version.
+
+`Config.mode` is `balanced` (the default, also what a state written by code 849 reads as) or `pack`. The admin switches
+it with `SetMode { mode }`, in either direction, without changing the code; switching clears the LSM inflow marks
+(below). The first validator of the list is the **leader** and must have the highest weight (`UpdateValidators` and
+`SetMode` refuse a list in `pack` mode whose first entry is not the heaviest).
+
+In `pack` mode:
+
+- new ATOM (`Deposit`), harvested rewards and swept fees go to the leader;
+- the weights of the other validators are floors: an exit may not take a validator below `weight_bps` of the stake
+  that remains after the exit (a validator that is not listed has floor 0);
+- `DepositTokenizedShares` accepts stake at any listed validator, without the 20% overweight band of the balanced mode
+  (only `max_tvl` limits it); stake that came in at a non-leader validator is recorded in `LSM_INFLOW`;
+- an exit (`RedeemToShares` and `SubmitUnbonding`, through `rate::split_pack`) takes, in this order: the recorded LSM
+  inflow, largest first and at most what the validator holds; then the stake above the floors, largest excess first
+  (ties by validator name); then the leader; then whatever is left of the others. A tokenized-share deposit followed by
+  an immediate exit is therefore a wash for the validator, which is what keeps a deposit from moving the pool's
+  exposure to a validator that is about to be slashed. A small exit takes little from the leader, so a user who leaves
+  just before a leader slash avoids part of it; this is accepted;
+- `Rebalance` is refused (`NotInBalancedMode`): the pack is never redelegated. Note that after a `Rebalance` the chain
+  refuses every tokenization at the validators involved until the redelegation matures (the staking module rule
+  "a redelegation in progress"), which makes `RedeemToShares` revert; the queue path keeps working.
+
+`migrate` (admin only, the chain checks it) re-saves the config, which writes `mode` (`balanced` for a state of code 849),
+records `contract_version` and returns the attributes `from_version` (`unrecorded` for code 849), `to_version` and `mode`.
+Migrating back to code 849 is impossible (it has no `migrate` entry point); a bad version is left through `Pause` and a
+migration to a fixed code of the new line.
+
+Gas, measured on a local chain with 50 validators (the `MAX_VALIDATORS` cap) against a block limit of 75 000 000:
+`RedeemToShares` 19.7M (balanced) and 19.9M (pack, inflow at every validator), `SubmitUnbonding` 14.3M, `Harvest` 4.8M,
+`Deposit` 1.6M. About 0.4M gas per validator for an exit: raise the cap only after measuring again.

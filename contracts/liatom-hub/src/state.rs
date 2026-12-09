@@ -82,6 +82,23 @@ pub struct Config {
     pub liatom_denom: String,
     /// Chain bond denom (`uatom`).
     pub bond_denom: String,
+    /// How the validator list is used. Missing in state written before the field existed: `Balanced`.
+    #[serde(default)]
+    pub mode: Mode,
+}
+
+/// What the weights in the validator list mean (see the Pack section of docs/architecture.md).
+#[cw_serde]
+#[derive(Copy, Default)]
+pub enum Mode {
+    /// Weights are targets that sum to 100%: new ATOM goes to the validator furthest below its target,
+    /// exits take from every validator in proportion to its stake.
+    #[default]
+    Balanced,
+    /// The first validator is the leader and takes all new ATOM and rewards; the others (the pack) hold
+    /// stake only because delegators of theirs brought it, their weight is a floor, and exits take from the
+    /// pack first.
+    Pack,
 }
 
 /// What the admin pause blocks. `Claim`, `FinalizeBatch`, `Harvest` and `SubmitUnbonding` always work,
@@ -138,7 +155,14 @@ pub struct Batch {
 }
 
 pub const CONFIG: Item<Config> = Item::new("config");
+/// Version of the code that last wrote the state (set by instantiate and migrate), so a later migration
+/// knows where it comes from. Absent in state written by code 849, the first deployed one.
+pub const CONTRACT_VERSION: Item<String> = Item::new("contract_version");
 pub const VALIDATORS: Item<Vec<ValidatorWeight>> = Item::new("validators");
+/// Pack mode: stake that came into a pack validator through `DepositTokenizedShares` and has not left yet.
+/// An exit takes it first (see `rate::split_pack`), so a deposit followed by an exit cannot leave the
+/// deposited validator's stake with the holders who stay. Cleared by `SetMode`.
+pub const LSM_INFLOW: Map<&str, Uint128> = Map::new("lsm_inflow");
 pub const CURRENT_BATCH: Item<u64> = Item::new("current_batch");
 pub const BATCHES: Map<u64, Batch> = Map::new("batches");
 /// liATOM a user put into a batch: (batch id, user) -> amount.

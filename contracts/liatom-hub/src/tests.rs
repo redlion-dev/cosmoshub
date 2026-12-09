@@ -3812,3 +3812,732 @@ fn mk_rebalance_sweep_counts_the_destinations_stake_before_the_move() {
         .expect("the net rewards are delegated");
     assert_eq!(target, "val1");
 }
+
+// ---- Pack mode (leader and pack) ----
+//
+// Written before the behaviour exists (see the Pack section of docs/architecture.md). In `pack` mode the first validator of the
+// list is the leader and takes all new ATOM and all rewards; the others are the pack: their weight is a floor
+// (a share of the delegations that an exit leaves them), and an exit takes from the pack first, the validator
+// with the most stake above its floor first, and from the leader last. `balanced` keeps today's behaviour.
+//
+// Validator names contain a hyphen: it cannot occur in a bech32 address, so a text search over an encoded
+// message finds a name only where the name really is.
+
+mod pack {
+    use super::*;
+    use crate::state::Mode;
+    use cosmwasm_std::Response;
+
+    const LEAD: &str = "lead-0";
+    const P1: &str = "pack-1";
+    const P2: &str = "pack-2";
+    const P3: &str = "pack-3";
+
+    type Res = Response<TokenFactoryMsg>;
+
+    fn pack_validators() -> Vec<Validator> {
+        [LEAD, P1, P2, P3].iter().map(|n| validator(n)).collect()
+    }
+
+    /// Leader 70%, pack 15% / 10% / 5% (the pack weights are floors in pack mode).
+    fn pack_weights() -> Vec<ValidatorWeight> {
+        [(LEAD, 7000u16), (P1, 1500), (P2, 1000), (P3, 500)]
+            .iter()
+            .map(|(v, w)| ValidatorWeight { validator: v.to_string(), weight_bps: *w })
+            .collect()
+    }
+
+    /// Sets the delegations and the liATOM supply to the same total, so the rate is exactly 1.
+    fn set_stake(deps: &mut Deps, env: &Env, parts: &[(&str, u128)]) {
+        let ds: Vec<FullDelegation> =
+            parts.iter().filter(|(_, a)| *a > 0).map(|(v, a)| delegation(env, v, *a)).collect();
+        deps.querier.staking.update(ATOM, &pack_validators(), &ds);
+        let total: u128 = parts.iter().map(|(_, a)| *a).sum();
+        set_contract_balance(deps, env, 0, total);
+    }
+
+    fn set_rewards(deps: &mut Deps, env: &Env, parts: &[(&str, u128)]) {
+        let delegator = env.contract.address.to_string();
+        for (v, a) in parts {
+            deps.querier.distribution.set_rewards(
+                *v,
+                delegator.clone(),
+                vec![DecCoin::new(Decimal256::from_atomics(*a, 0).unwrap(), ATOM)],
+            );
+        }
+        deps.querier.distribution.set_validators(delegator, parts.iter().map(|(v, _)| *v));
+    }
+
+    fn setup_mode(mode: Mode) -> (Deps, Env, Addr) {
+        let mut deps = mock_dependencies();
+        let env = mock_env();
+        deps.querier.staking.update(ATOM, &pack_validators(), &[]);
+        let admin = deps.api.addr_make("admin");
+        let mut msg = init_msg(&deps, &admin);
+        msg.validators = pack_weights();
+        instantiate(deps.as_mut(), env.clone(), message_info(&admin, &coins(20_000_000, ATOM)), msg).unwrap();
+        set_stake(&mut deps, &env, &[(LEAD, 10_000_000)]);
+        if mode == Mode::Pack {
+            execute(deps.as_mut(), env.clone(), message_info(&admin, &[]), ExecuteMsg::SetMode { mode: Mode::Pack })
+                .unwrap();
+        }
+        (deps, env, admin)
+    }
+
+    /// 100 ATOM: the leader holds 60, the pack 20 / 12 / 8. Floors after an exit of `a` are 70% / 15% / 10% / 5%
+    /// of what is left.
+    fn state_a(deps: &mut Deps, env: &Env) {
+        set_stake(deps, env, &[(LEAD, 60_000_000), (P1, 20_000_000), (P2, 12_000_000), (P3, 8_000_000)]);
+    }
+
+    fn exit(deps: &mut Deps, env: &Env, liatom_amount: u128) -> Res {
+        let alice = deps.api.addr_make("alice");
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&alice, &coins(liatom_amount, liatom(env))),
+            ExecuteMsg::RedeemToShares {},
+        )
+        .unwrap()
+    }
+
+    fn tokenize_texts(res: &Res) -> Vec<String> {
+        tokenize_submsgs(res)
+            .iter()
+            .map(|s| match &s.msg {
+                CosmosMsg::Any(a) => String::from_utf8_lossy(&a.value.to_vec()).to_string(),
+                other => panic!("not a tokenization: {other:?}"),
+            })
+            .collect()
+    }
+
+    /// The tokenizations, in order, are exactly `want`: each names its validator and amount and no other validator.
+    fn assert_exit_parts(texts: &[String], want: &[(&str, u128)]) {
+        assert_eq!(texts.len(), want.len(), "{texts:?}");
+        for (t, (v, a)) in texts.iter().zip(want) {
+            assert!(t.contains(v) && t.contains(&a.to_string()), "expected {v} {a} in {t}");
+            for other in [LEAD, P1, P2, P3, "gone-x"].iter().filter(|n| *n != v) {
+                assert!(!t.contains(other), "{t} names {other} but should only name {v}");
+            }
+        }
+    }
+
+    fn delegates(res: &Res) -> Vec<(String, u128)> {
+        res.messages
+            .iter()
+            .filter_map(|m| match &m.msg {
+                CosmosMsg::Staking(StakingMsg::Delegate { validator, amount }) => {
+                    Some((validator.clone(), amount.amount.u128()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn undelegates(res: &Res) -> Vec<(String, u128)> {
+        res.messages
+            .iter()
+            .filter_map(|m| match &m.msg {
+                CosmosMsg::Staking(StakingMsg::Undelegate { validator, amount }) => {
+                    Some((validator.clone(), amount.amount.u128()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn sends(res: &Res) -> Vec<u128> {
+        res.messages
+            .iter()
+            .filter_map(|m| match &m.msg {
+                CosmosMsg::Bank(BankMsg::Send { amount, .. }) => Some(amount[0].amount.u128()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn admin_msg(deps: &mut Deps, env: &Env, admin: &Addr, msg: ExecuteMsg) -> Result<Res, ContractError> {
+        execute(deps.as_mut(), env.clone(), message_info(admin, &[]), msg)
+    }
+
+    /// `DepositTokenizedShares` and then the reply, as the chain would after the redemption grew `share`'s
+    /// validator to `stake_after`.
+    fn lsm_deposit(
+        deps: &mut Deps,
+        env: &Env,
+        share: &str,
+        amount: u128,
+        stake_after: &[(&str, u128)],
+    ) -> Result<(Res, Res), ContractError> {
+        let carol = deps.api.addr_make("carol");
+        let first = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&carol, &coins(amount, share)),
+            ExecuteMsg::DepositTokenizedShares {},
+        )?;
+        let payload = first.messages[0].payload.clone();
+        set_stake(deps, env, stake_after);
+        let second = crate::contract::reply(
+            deps.as_mut(),
+            env.clone(),
+            cosmwasm_std::Reply {
+                id: crate::state::LSM_REPLY_ID,
+                payload,
+                gas_used: 0,
+                result: cosmwasm_std::SubMsgResult::Ok(cosmwasm_std::SubMsgResponse {
+                    events: vec![],
+                    #[allow(deprecated)]
+                    data: None,
+                    msg_responses: vec![],
+                }),
+            },
+        )?;
+        Ok((first, second))
+    }
+
+    // ---- the mode itself ----
+
+    #[test]
+    fn the_mode_is_balanced_at_first_and_only_the_admin_changes_it() {
+        let (mut deps, env, admin) = setup_mode(Mode::Balanced);
+        assert_eq!(config_of(&deps, &env).mode, Mode::Balanced);
+        let user = deps.api.addr_make("user");
+        let err = execute(deps.as_mut(), env.clone(), message_info(&user, &[]), ExecuteMsg::SetMode { mode: Mode::Pack })
+            .unwrap_err();
+        assert!(matches!(err, ContractError::Unauthorized {}), "{err:?}");
+        admin_msg(&mut deps, &env, &admin, ExecuteMsg::SetMode { mode: Mode::Pack }).unwrap();
+        assert_eq!(config_of(&deps, &env).mode, Mode::Pack);
+        admin_msg(&mut deps, &env, &admin, ExecuteMsg::SetMode { mode: Mode::Balanced }).unwrap();
+        assert_eq!(config_of(&deps, &env).mode, Mode::Balanced);
+    }
+
+    #[test]
+    fn pack_mode_needs_the_leader_first_with_the_highest_weight() {
+        let weights_with_pack_first = || ExecuteMsg::UpdateValidators {
+            validators: vec![
+                ValidatorWeight { validator: P1.into(), weight_bps: 1500 },
+                ValidatorWeight { validator: LEAD.into(), weight_bps: 7000 },
+                ValidatorWeight { validator: P2.into(), weight_bps: 1000 },
+                ValidatorWeight { validator: P3.into(), weight_bps: 500 },
+            ],
+        };
+        // balanced takes any order
+        let (mut deps, env, admin) = setup_mode(Mode::Balanced);
+        admin_msg(&mut deps, &env, &admin, weights_with_pack_first()).unwrap();
+        // ... but the list cannot become a pack list
+        assert!(admin_msg(&mut deps, &env, &admin, ExecuteMsg::SetMode { mode: Mode::Pack }).is_err());
+        // and in pack mode the list cannot be changed to one whose first validator is not the heaviest
+        let (mut deps, env, admin) = setup_mode(Mode::Pack);
+        assert!(admin_msg(&mut deps, &env, &admin, weights_with_pack_first()).is_err());
+    }
+
+    #[test]
+    fn rebalance_is_refused_in_pack_mode() {
+        // it would redelegate the pack towards the weights and shut the instant exit for 21 days
+        let (mut deps, env, admin) = setup_mode(Mode::Pack);
+        let err = admin_msg(&mut deps, &env, &admin, ExecuteMsg::Rebalance { min_move: Some(Uint128::one()) })
+            .unwrap_err();
+        assert!(matches!(err, ContractError::NotInBalancedMode {}), "{err:?}");
+    }
+
+    // ---- new ATOM and rewards go to the leader ----
+
+    #[test]
+    fn a_deposit_goes_to_the_leader_whatever_the_pack_holds() {
+        let (mut deps, env, _) = setup_mode(Mode::Pack);
+        // the pack is far below its weights: balanced would fill it, pack mode never does
+        set_stake(&mut deps, &env, &[(LEAD, 9_000_000), (P1, 1_000_000)]);
+        let user = deps.api.addr_make("user");
+        let res = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&user, &coins(2_000_000, ATOM)),
+            ExecuteMsg::Deposit {},
+        )
+        .unwrap();
+        assert_eq!(delegates(&res), vec![(LEAD.to_string(), 2_000_000)]);
+    }
+
+    #[test]
+    fn harvest_reinvests_into_the_leader_even_when_the_rewards_came_from_the_pack() {
+        let (mut deps, env, _) = setup_mode(Mode::Pack);
+        set_stake(&mut deps, &env, &[(LEAD, 9_000_000), (P1, 1_000_000)]);
+        set_rewards(&mut deps, &env, &[(P1, 1_000_000)]);
+        let anyone = deps.api.addr_make("anyone");
+        let res = execute(deps.as_mut(), env.clone(), message_info(&anyone, &[]), ExecuteMsg::Harvest {}).unwrap();
+        assert_eq!(sends(&res), vec![100_000]);
+        assert_eq!(delegates(&res), vec![(LEAD.to_string(), 900_000)]);
+    }
+
+    #[test]
+    fn a_deposit_collects_the_rewards_of_the_leader_once_and_not_those_of_the_pack() {
+        let (mut deps, env, _) = setup_mode(Mode::Pack);
+        set_stake(&mut deps, &env, &[(LEAD, 4_000_000), (P1, 6_000_000)]);
+        // delegating to the leader pays the leader's rewards to the balance; the pack's stay where they are
+        set_rewards(&mut deps, &env, &[(LEAD, 1_000_000), (P1, 500_000)]);
+        let user = deps.api.addr_make("user");
+        let res = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&user, &coins(2_000_000, ATOM)),
+            ExecuteMsg::Deposit {},
+        )
+        .unwrap();
+        assert_eq!(delegates(&res), vec![(LEAD.to_string(), 2_000_000), (LEAD.to_string(), 900_000)]);
+        assert_eq!(sends(&res), vec![100_000]);
+    }
+
+    #[test]
+    fn rewards_swept_by_a_pack_deposit_go_to_the_leader_together_with_the_leaders_own() {
+        let (mut deps, env, _) = setup_mode(Mode::Pack);
+        set_stake(&mut deps, &env, &[(LEAD, 7_000_000), (P1, 1_500_000), (P2, 1_000_000), (P3, 500_000)]);
+        // redeeming the share delegates to pack-1 and pays its rewards: they must not be put back there ...
+        set_rewards(&mut deps, &env, &[(P1, 1_000_000)]);
+        let (first, _) = lsm_deposit(
+            &mut deps,
+            &env,
+            "pack-1/7",
+            1_000_000,
+            &[(LEAD, 7_000_000), (P1, 2_500_000), (P2, 1_000_000), (P3, 500_000)],
+        )
+        .unwrap();
+        assert_eq!(delegates(&first), vec![(LEAD.to_string(), 900_000)], "{:?}", first.messages);
+        assert_eq!(sends(&first), vec![100_000]);
+
+        // ... and putting them on the leader pays the leader's own rewards, which are collected as well
+        let (mut deps, env, _) = setup_mode(Mode::Pack);
+        set_stake(&mut deps, &env, &[(LEAD, 7_000_000), (P1, 1_500_000), (P2, 1_000_000), (P3, 500_000)]);
+        set_rewards(&mut deps, &env, &[(P1, 1_000_000), (LEAD, 400_000)]);
+        let (first, _) = lsm_deposit(
+            &mut deps,
+            &env,
+            "pack-1/7",
+            1_000_000,
+            &[(LEAD, 7_000_000), (P1, 2_500_000), (P2, 1_000_000), (P3, 500_000)],
+        )
+        .unwrap();
+        assert_eq!(delegates(&first), vec![(LEAD.to_string(), 900_000), (LEAD.to_string(), 360_000)]);
+        assert_eq!(sends(&first), vec![100_000, 40_000]);
+    }
+
+    // ---- stake of the pack is accepted without a share limit ----
+
+    #[test]
+    fn a_pack_validator_may_bring_far_more_than_its_weight_in_pack_mode_only() {
+        // 8 ATOM into pack-1 makes it 9.5 of 18 (53%), its weight is 15%
+        let stake_after = [(LEAD, 7_000_000), (P1, 9_500_000), (P2, 1_000_000), (P3, 500_000)];
+        let (mut deps, env, _) = setup_mode(Mode::Pack);
+        state_small(&mut deps, &env);
+        assert!(lsm_deposit(&mut deps, &env, "pack-1/7", 8_000_000, &stake_after).is_ok());
+
+        let (mut deps, env, _) = setup_mode(Mode::Balanced);
+        state_small(&mut deps, &env);
+        let err = lsm_deposit(&mut deps, &env, "pack-1/7", 8_000_000, &stake_after).unwrap_err();
+        assert!(matches!(err, ContractError::ValidatorOverweight { .. }), "{err:?}");
+    }
+
+    fn state_small(deps: &mut Deps, env: &Env) {
+        set_stake(deps, env, &[(LEAD, 7_000_000), (P1, 1_500_000), (P2, 1_000_000), (P3, 500_000)]);
+    }
+
+    // ---- exits take from the pack first ----
+
+    #[test]
+    fn an_instant_exit_takes_from_the_pack_first_largest_excess_over_the_floor_first() {
+        let (mut deps, env, _) = setup_mode(Mode::Pack);
+        state_a(&mut deps, &env);
+        // exit 12 of 100: floors of what is left (88) are 61.6 / 13.2 / 8.8 / 4.4, so the excess is
+        // 0 (leader below its floor) / 6.8 / 3.2 / 3.6 and the pack gives 6.8 + 3.6 + 1.6
+        let res = exit(&mut deps, &env, 12_000_000);
+        assert_exit_parts(
+            &tokenize_texts(&res),
+            &[(P1, 6_800_000), (P3, 3_600_000), (P2, 1_600_000)],
+        );
+    }
+
+    #[test]
+    fn an_exit_bigger_than_the_excess_of_the_pack_continues_with_the_leader() {
+        let (mut deps, env, _) = setup_mode(Mode::Pack);
+        state_a(&mut deps, &env);
+        // exit 40: floors of the remaining 60 are 42 / 9 / 6 / 3, the excess 18 / 11 / 6 / 5
+        let res = exit(&mut deps, &env, 40_000_000);
+        assert_exit_parts(
+            &tokenize_texts(&res),
+            &[(P1, 11_000_000), (P2, 6_000_000), (P3, 5_000_000), (LEAD, 18_000_000)],
+        );
+    }
+
+    #[test]
+    fn a_pack_validator_below_its_floor_is_not_touched() {
+        let (mut deps, env, _) = setup_mode(Mode::Pack);
+        // pack-1 holds 10 of 100 (floor 15%), pack-2 and pack-3 nothing: the whole exit comes from the leader
+        set_stake(&mut deps, &env, &[(LEAD, 90_000_000), (P1, 10_000_000)]);
+        let res = exit(&mut deps, &env, 20_000_000);
+        assert_exit_parts(&tokenize_texts(&res), &[(LEAD, 20_000_000)]);
+    }
+
+    #[test]
+    fn a_validator_taken_out_of_the_list_is_drained_before_the_pack() {
+        let (mut deps, env, _) = setup_mode(Mode::Pack);
+        // "gone-x" is not in the list: its floor is 0, so all of its stake is excess
+        let ds: Vec<FullDelegation> = [(LEAD, 60_000_000u128), (P1, 15_000_000), (P2, 10_000_000), (P3, 5_000_000), ("gone-x", 10_000_000)]
+            .iter()
+            .map(|(v, a)| delegation(&env, v, *a))
+            .collect();
+        deps.querier.staking.update(ATOM, &pack_validators(), &ds);
+        set_contract_balance(&mut deps, &env, 0, 100_000_000);
+        let res = exit(&mut deps, &env, 8_000_000);
+        assert_exit_parts(&tokenize_texts(&res), &[("gone-x", 8_000_000)]);
+    }
+
+    #[test]
+    fn the_queue_takes_from_the_pack_first_too() {
+        let (mut deps, env, _) = setup_mode(Mode::Pack);
+        state_a(&mut deps, &env);
+        let alice = deps.api.addr_make("alice");
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&alice, &coins(12_000_000, liatom(&env))),
+            ExecuteMsg::Redeem {},
+        )
+        .unwrap();
+        // the burn leaves 88 liATOM; the 12 waiting in the batch still count as supply until it is sent
+        set_contract_balance(&mut deps, &env, 0, 88_000_000);
+        let res = execute(deps.as_mut(), env.clone(), message_info(&alice, &[]), ExecuteMsg::SubmitUnbonding {})
+            .unwrap();
+        assert_eq!(
+            undelegates(&res),
+            vec![(P1.to_string(), 6_800_000), (P3.to_string(), 3_600_000), (P2.to_string(), 1_600_000)]
+        );
+    }
+
+    // ---- the rewards an exit pays out go to the leader ----
+
+    #[test]
+    fn rewards_paid_by_an_exit_from_the_pack_go_to_the_leader_with_the_leaders_own() {
+        let (mut deps, env, _) = setup_mode(Mode::Pack);
+        state_a(&mut deps, &env);
+        // pack-1's pending rewards are paid when it is tokenized; the leader is not touched, so its own are
+        // paid by the delegation that takes the swept rewards, and are collected as well
+        set_rewards(&mut deps, &env, &[(P1, 1_000_000), (LEAD, 200_000)]);
+        let res = exit(&mut deps, &env, 12_000_000);
+        assert_eq!(delegates(&res), vec![(LEAD.to_string(), 900_000), (LEAD.to_string(), 180_000)]);
+        assert_eq!(sends(&res), vec![100_000, 20_000]);
+    }
+
+    #[test]
+    fn a_fee_that_cannot_be_sent_is_delegated_to_the_leader() {
+        let (mut deps, env, _) = setup_mode(Mode::Pack);
+        state_a(&mut deps, &env);
+        set_rewards(&mut deps, &env, &[(P1, 1_000_000)]);
+        let res = exit(&mut deps, &env, 12_000_000);
+        let fee = res
+            .messages
+            .iter()
+            .find(|m| m.reply_on == cosmwasm_std::ReplyOn::Error)
+            .expect("the fee transfer may fail without stopping the exit");
+        let payload: serde_json::Value = cosmwasm_std::from_json(&fee.payload).unwrap();
+        assert_eq!(payload["validator"], LEAD, "{payload}");
+    }
+
+    #[test]
+    fn rewards_go_to_a_validator_the_exit_touched_when_the_leader_holds_no_stake() {
+        // the leader's validator is gone from the chain: sending to it would fail the whole exit
+        let (mut deps, env, _) = setup_mode(Mode::Pack);
+        let ds = vec![delegation(&env, P1, 6_000_000), delegation(&env, P2, 4_000_000)];
+        deps.querier.staking.update(ATOM, &[validator(P1), validator(P2), validator(P3)], &ds);
+        set_contract_balance(&mut deps, &env, 0, 10_000_000);
+        set_rewards(&mut deps, &env, &[(P1, 1_000_000)]);
+        let res = exit(&mut deps, &env, 3_000_000);
+        let to = delegates(&res);
+        assert!(!to.is_empty() && to.iter().all(|(v, _)| v != LEAD), "{to:?}");
+    }
+
+    // ---- stake brought in through LSM leaves first (review round of Pack: a deposit and an immediate exit
+    //      must not leave the deposited validator's stake in the pool) ----
+
+    fn lsm_into_p2(deps: &mut Deps, env: &Env) {
+        state_a(deps, env);
+        lsm_deposit(
+            deps,
+            env,
+            "pack-2/7",
+            1_500_000,
+            &[(LEAD, 60_000_000), (P1, 20_000_000), (P2, 13_500_000), (P3, 8_000_000)],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn stake_brought_in_through_lsm_leaves_first_even_when_another_validator_has_more_excess() {
+        let (mut deps, env, _) = setup_mode(Mode::Pack);
+        lsm_into_p2(&mut deps, &env);
+        // by excess alone pack-1 (20 against a floor of 15) would give; the stake that just arrived leaves instead
+        let res = exit(&mut deps, &env, 1_500_000);
+        assert_exit_parts(&tokenize_texts(&res), &[(P2, 1_500_000)]);
+    }
+
+    #[test]
+    fn the_inflow_is_used_up_by_the_exit_that_takes_it() {
+        let (mut deps, env, _) = setup_mode(Mode::Pack);
+        lsm_into_p2(&mut deps, &env);
+        exit(&mut deps, &env, 1_500_000);
+        // the same state again (the mock does not move stake by itself): nothing is marked any more
+        state_a(&mut deps, &env);
+        let res = exit(&mut deps, &env, 1_500_000);
+        assert_exit_parts(&tokenize_texts(&res), &[(P1, 1_500_000)]);
+    }
+
+    #[test]
+    fn an_exit_bigger_than_the_inflow_continues_with_the_pack_order() {
+        let (mut deps, env, _) = setup_mode(Mode::Pack);
+        lsm_into_p2(&mut deps, &env);
+        // total 101.5, 4 leave: floors of the 97.5 left are 14.625 / 9.75 / 4.875
+        let res = exit(&mut deps, &env, 4_000_000);
+        assert_exit_parts(&tokenize_texts(&res), &[(P2, 1_500_000), (P1, 2_500_000)]);
+    }
+
+    #[test]
+    fn the_queue_takes_the_inflow_first_too() {
+        let (mut deps, env, _) = setup_mode(Mode::Pack);
+        lsm_into_p2(&mut deps, &env);
+        let alice = deps.api.addr_make("alice");
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&alice, &coins(1_500_000, liatom(&env))),
+            ExecuteMsg::Redeem {},
+        )
+        .unwrap();
+        set_contract_balance(&mut deps, &env, 0, 100_000_000);
+        let res = execute(deps.as_mut(), env.clone(), message_info(&alice, &[]), ExecuteMsg::SubmitUnbonding {})
+            .unwrap();
+        assert_eq!(undelegates(&res), vec![(P2.to_string(), 1_500_000)]);
+    }
+
+    #[test]
+    fn only_the_pack_is_marked_and_switching_the_mode_clears_the_marks() {
+        use crate::state::LSM_INFLOW;
+        let (mut deps, env, admin) = setup_mode(Mode::Pack);
+        state_a(&mut deps, &env);
+        lsm_deposit(
+            &mut deps,
+            &env,
+            "lead-0/7",
+            1_000_000,
+            &[(LEAD, 61_000_000), (P1, 20_000_000), (P2, 12_000_000), (P3, 8_000_000)],
+        )
+        .unwrap();
+        assert_eq!(LSM_INFLOW.may_load(&deps.storage, LEAD).unwrap(), None, "the leader is not marked");
+        lsm_into_p2(&mut deps, &env);
+        assert_eq!(LSM_INFLOW.may_load(&deps.storage, P2).unwrap(), Some(Uint128::new(1_500_000)));
+        admin_msg(&mut deps, &env, &admin, ExecuteMsg::SetMode { mode: Mode::Balanced }).unwrap();
+        assert_eq!(LSM_INFLOW.may_load(&deps.storage, P2).unwrap(), None);
+    }
+
+    #[test]
+    fn the_queue_folds_a_dust_part_into_a_part_with_room() {
+        let (mut deps, env, _) = setup_mode(Mode::Pack);
+        // floors of the 100 left after an exit of 1 are 15 / 10 / 5: pack-1 has 7 uatom above its floor
+        set_stake(&mut deps, &env, &[(LEAD, 70_999_993), (P1, 15_000_007), (P2, 10_000_000), (P3, 5_000_000)]);
+        let alice = deps.api.addr_make("alice");
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&alice, &coins(1_000_000, liatom(&env))),
+            ExecuteMsg::Redeem {},
+        )
+        .unwrap();
+        set_contract_balance(&mut deps, &env, 0, 100_000_000);
+        let res = execute(deps.as_mut(), env.clone(), message_info(&alice, &[]), ExecuteMsg::SubmitUnbonding {})
+            .unwrap();
+        // not an undelegation of 7 uatom, which the chain may turn into zero shares and refuse
+        assert_eq!(undelegates(&res), vec![(LEAD.to_string(), 1_000_000)]);
+    }
+
+    // ---- balanced mode does what it did before ----
+
+    #[test]
+    fn balanced_mode_still_fills_the_pack_and_exits_in_proportion() {
+        let (mut deps, env, _) = setup_mode(Mode::Balanced);
+        set_stake(&mut deps, &env, &[(LEAD, 9_000_000), (P1, 1_000_000)]);
+        let user = deps.api.addr_make("user");
+        let res = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&user, &coins(2_000_000, ATOM)),
+            ExecuteMsg::Deposit {},
+        )
+        .unwrap();
+        // pack-2 is the furthest below its weight
+        assert_eq!(delegates(&res), vec![(P2.to_string(), 2_000_000)]);
+
+        let (mut deps, env, _) = setup_mode(Mode::Balanced);
+        state_a(&mut deps, &env);
+        let texts = tokenize_texts(&exit(&mut deps, &env, 12_000_000));
+        assert_eq!(texts.len(), 4, "{texts:?}");
+        for (v, a) in [(LEAD, 7_200_000u128), (P1, 2_400_000), (P2, 1_440_000), (P3, 960_000)] {
+            assert!(texts.iter().any(|t| t.contains(v) && t.contains(&a.to_string())), "{v} {a}: {texts:?}");
+        }
+    }
+}
+
+// ---- migration from code 849 ----
+
+mod migration {
+    use super::*;
+    use crate::contract::migrate;
+    use cosmwasm_std::Storage;
+    use crate::msg::MigrateMsg;
+    use crate::state::{Mode, CONFIG, CONTRACT_VERSION, VALIDATORS};
+
+    /// What code 849 stored: a `Config` without `mode`, and no version record.
+    fn as_stored_by_code_849(deps: &mut Deps) {
+        let cfg = CONFIG.load(&deps.storage).unwrap();
+        let mut v = serde_json::to_value(&cfg).unwrap();
+        v.as_object_mut().unwrap().remove("mode").expect("mode is serialised");
+        deps.storage.set(b"config", &serde_json::to_vec(&v).unwrap());
+        deps.storage.remove(b"contract_version");
+    }
+
+    #[test]
+    fn state_of_code_849_reads_as_balanced_and_migrates_to_a_stored_mode() {
+        let (mut deps, env, _) = setup();
+        as_stored_by_code_849(&mut deps);
+        let raw = String::from_utf8(deps.storage.get(b"config").unwrap()).unwrap();
+        assert!(!raw.contains("mode"), "{raw}");
+        // before the migration it already reads as the behaviour it always had
+        assert_eq!(config_of(&deps, &env).mode, Mode::Balanced);
+
+        let weights = VALIDATORS.load(&deps.storage).unwrap();
+        let rate = rate_of(&deps, &env);
+        let res = migrate(deps.as_mut(), env.clone(), MigrateMsg {}).unwrap();
+        assert!(res.attributes.iter().any(|a| a.key == "from_version" && a.value == "unrecorded"));
+        assert!(res.attributes.iter().any(|a| a.key == "mode" && a.value == "balanced"));
+        assert!(res.messages.is_empty(), "a migration moves no stake");
+
+        let raw = String::from_utf8(deps.storage.get(b"config").unwrap()).unwrap();
+        assert!(raw.contains("\"mode\":\"balanced\""), "{raw}");
+        assert_eq!(VALIDATORS.load(&deps.storage).unwrap(), weights);
+        assert_eq!(rate_of(&deps, &env), rate);
+        assert_eq!(CONTRACT_VERSION.load(&deps.storage).unwrap(), env!("CARGO_PKG_VERSION"));
+
+        // running it again is harmless and now knows where it comes from
+        let again = migrate(deps.as_mut(), env.clone(), MigrateMsg {}).unwrap();
+        assert!(again.attributes.iter().any(|a| a.key == "from_version" && a.value == env!("CARGO_PKG_VERSION")));
+    }
+
+    #[test]
+    fn a_migration_keeps_a_pack_contract_in_pack_mode() {
+        let (mut deps, env, admin) = setup();
+        execute(deps.as_mut(), env.clone(), message_info(&admin, &[]), ExecuteMsg::SetMode { mode: Mode::Pack })
+            .unwrap();
+        migrate(deps.as_mut(), env.clone(), MigrateMsg {}).unwrap();
+        assert_eq!(config_of(&deps, &env).mode, Mode::Pack);
+    }
+
+    #[test]
+    fn the_migration_message_is_an_empty_object() {
+        assert!(serde_json::from_str::<MigrateMsg>("{}").is_ok());
+    }
+}
+
+// ---- a pack of 40 ----
+//
+// The chain's gas is not measured here (the mock has no gas meter); what this pins is how many messages the
+// calls produce with a leader and 40 pack validators, the number that gas follows.
+
+mod pack_of_forty {
+    use super::*;
+    use crate::state::Mode;
+
+    fn names() -> Vec<String> {
+        std::iter::once("lead-0".to_string()).chain((1..=40).map(|i| format!("pack-{i}"))).collect()
+    }
+
+    /// Leader 60%, every pack validator 1%.
+    fn setup_forty() -> (Deps, Env, Addr) {
+        let mut deps = mock_dependencies();
+        let env = mock_env();
+        let vals: Vec<Validator> = names().iter().map(|n| validator(n)).collect();
+        deps.querier.staking.update(ATOM, &vals, &[]);
+        let admin = deps.api.addr_make("admin");
+        let mut msg = init_msg(&deps, &admin);
+        msg.validators = names()
+            .iter()
+            .enumerate()
+            .map(|(i, n)| ValidatorWeight { validator: n.clone(), weight_bps: if i == 0 { 6000 } else { 100 } })
+            .collect();
+        instantiate(deps.as_mut(), env.clone(), message_info(&admin, &coins(20_000_000, ATOM)), msg).unwrap();
+        execute(deps.as_mut(), env.clone(), message_info(&admin, &[]), ExecuteMsg::SetMode { mode: Mode::Pack })
+            .unwrap();
+        (deps, env, admin)
+    }
+
+    /// The leader holds `lead` uatom, every pack validator `each`; supply equals the total (rate 1).
+    fn stake(deps: &mut Deps, env: &Env, lead: u128, each: u128) {
+        let vals: Vec<Validator> = names().iter().map(|n| validator(n)).collect();
+        let mut ds = vec![delegation(env, "lead-0", lead)];
+        ds.extend(names().iter().skip(1).map(|n| delegation(env, n, each)));
+        deps.querier.staking.update(ATOM, &vals, &ds);
+        set_contract_balance(deps, env, 0, lead + each * 40);
+    }
+
+    fn rewards_everywhere(deps: &mut Deps, env: &Env, each: u128) {
+        let delegator = env.contract.address.to_string();
+        for n in names() {
+            deps.querier.distribution.set_rewards(
+                n,
+                delegator.clone(),
+                vec![DecCoin::new(Decimal256::from_atomics(each, 0).unwrap(), ATOM)],
+            );
+        }
+        deps.querier.distribution.set_validators(delegator, names());
+    }
+
+    #[test]
+    fn deposit_stays_small_with_forty_one_validators() {
+        let (mut deps, env, _) = setup_forty();
+        stake(&mut deps, &env, 60_000_000, 1_000_000);
+        let user = deps.api.addr_make("user");
+        let res = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&user, &coins(5_000_000, ATOM)),
+            ExecuteMsg::Deposit {},
+        )
+        .unwrap();
+        assert!(res.messages.len() <= 5, "{} messages", res.messages.len());
+    }
+
+    #[test]
+    fn harvest_withdraws_once_per_validator_with_rewards_and_nothing_more() {
+        let (mut deps, env, _) = setup_forty();
+        stake(&mut deps, &env, 60_000_000, 1_000_000);
+        rewards_everywhere(&mut deps, &env, 100_000);
+        let anyone = deps.api.addr_make("anyone");
+        let res = execute(deps.as_mut(), env.clone(), message_info(&anyone, &[]), ExecuteMsg::Harvest {}).unwrap();
+        // 41 withdrawals, the fee, one delegation
+        assert_eq!(res.messages.len(), 41 + 2, "{}", res.messages.len());
+    }
+
+    #[test]
+    fn the_biggest_exit_touches_each_validator_once() {
+        let (mut deps, env, _) = setup_forty();
+        // every pack validator holds more than its floor, so one big exit takes from all 41
+        stake(&mut deps, &env, 60_000_000, 3_000_000);
+        let alice = deps.api.addr_make("alice");
+        let res = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&alice, &coins(150_000_000, liatom(&env))),
+            ExecuteMsg::RedeemToShares {},
+        );
+        // 180 ATOM in, 150 asked for: all of the pack (120) and 30 of the leader
+        let res = res.unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(tokenize_submsgs(&res).len(), 41);
+        assert!(res.messages.len() <= 41 + 1 + 3, "{} messages", res.messages.len());
+    }
+}

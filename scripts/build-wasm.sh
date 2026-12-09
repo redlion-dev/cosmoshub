@@ -15,7 +15,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 . "$HOME/.cargo/env"
 
-TOOLCHAIN=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+TOOLCHAIN=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml | tr -d '\r')
 SYSROOT=$(rustc +"$TOOLCHAIN" --print sysroot)
 CARGO_DIR=${CARGO_HOME:-$HOME/.cargo}
 

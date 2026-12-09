@@ -40,7 +40,7 @@ use proptest::prelude::*;
 
 use liatom_hub::contract::{execute, instantiate, query, reply};
 use liatom_hub::msg::{ExchangeRateResponse, ExecuteMsg, InstantiateMsg, PoolResponse, QueryMsg};
-use liatom_hub::state::{Batch, BatchStatus, Config, PauseMode, ValidatorWeight, CURRENT_BATCH, OWED_TO_REDEEMERS, UNBONDING};
+use liatom_hub::state::{Batch, BatchStatus, Config, Mode, PauseMode, ValidatorWeight, CURRENT_BATCH, OWED_TO_REDEEMERS, UNBONDING, VALIDATORS, LSM_INFLOW};
 use liatom_hub::tokenfactory::TokenFactoryMsg;
 
 mod refmodel;
@@ -152,6 +152,9 @@ enum Op {
     /// Move one epoch (more than epoch_secs) / one unbonding period + 61 s forward.
     AdvEpoch,
     AdvUnbond,
+    // ---- Pack mode ----
+    /// Admin switches the mode (to pack: refused unless the list starts with its heaviest validator).
+    SetMode { pack: bool },
 }
 
 fn op_strategy(with_slash: bool, with_lsm: bool) -> BoxedStrategy<Op> {
@@ -518,6 +521,8 @@ struct Sim {
     last_err: Option<String>,
     audit_err: Option<String>,
     rf: refmodel::Ref,
+    /// The reference model only knows balanced mode: once pack mode is in play it no longer watches.
+    diff_off: bool,
     dep_obs: Option<(String, u128, u128)>,
     trace: Vec<String>,
 }
@@ -584,6 +589,7 @@ impl Sim {
                 vec![("val1".into(), 5000), ("val2".into(), 3000), ("val3".into(), 2000)],
                 1000, EPOCH_SECS, UNBONDING_SECS, 1_000_000, u128::MAX,
             ),
+            diff_off: false,
             dep_obs: None,
             trace: vec![],
         };
@@ -1052,9 +1058,11 @@ impl Sim {
             self.end_block();
             let target = self.now() + secs;
             let pre = target.saturating_sub(6).max(self.now());
-            self.env.block.time = cosmwasm_std::Timestamp::from_seconds(pre);
+            // keep the sub-second part of the mock clock: dropping it would move time backwards by < 1 s
+            let nanos = self.env.block.time.subsec_nanos();
+            self.env.block.time = cosmwasm_std::Timestamp::from_seconds(pre).plus_nanos(nanos);
             self.end_block();
-            self.env.block.time = cosmwasm_std::Timestamp::from_seconds(target);
+            self.env.block.time = cosmwasm_std::Timestamp::from_seconds(target).plus_nanos(nanos);
             self.fresh = true;
             self.sync();
         } else {
@@ -1152,6 +1160,12 @@ impl Sim {
         }
         let pre_pool = self.pool();
         let pre_price = self.price();
+        let pre_stakes: Vec<u128> = VALS.iter().map(|v| self.contract_delegation(v)).collect();
+        let pre_weights = VALIDATORS.load(&self.deps.storage).unwrap();
+        let pre_inflow: Vec<u128> = VALS
+            .iter()
+            .map(|v| LSM_INFLOW.may_load(&self.deps.storage, v).unwrap().map(|a| a.u128()).unwrap_or(0))
+            .collect();
         // what the op did, for the post-conditions (sonnet12)
         let mut op_ok: Option<bool> = None;
         let mut op_amount: u128 = 0;
@@ -1194,8 +1208,17 @@ impl Sim {
                 prop_assert!(ok || !self.err_has("paused"), "Harvest refused as paused");
             }
             Op::Submit => {
+                let unb0 = self.c.unbonding.len();
                 let ok = self.tx(&keeper, ExecuteMsg::SubmitUnbonding {}, None);
                 prop_assert!(ok || !self.err_has("paused"), "Submit refused as paused");
+                if ok && pre_cfg.mode == Mode::Pack {
+                    let new = self.c.unbonding[unb0.min(self.c.unbonding.len())..].to_vec();
+                    let got: Vec<u128> = VALS.iter().map(|v| new.iter().filter(|(_, nv, _)| nv == v).map(|(_, _, a)| *a).sum()).collect();
+                    let worth: u128 = got.iter().sum();
+                    if let Err(e) = pack_exit_ok(&pre_weights, &pre_stakes, &got, worth, &pre_inflow) {
+                        prop_assert!(false, "pack-mode queue exit: {}", e);
+                    }
+                }
                 if ok {
                     // pricing: the batch is owed floor(burned * pool_value / effective supply) at the moment of the call
                     let id = self.last_submitted();
@@ -1366,7 +1389,14 @@ impl Sim {
                         let total: u128 = stakes.iter().sum();
                         let asked: u128 = parts.iter().map(|(_, a, _)| *a).sum();
                         prop_assert_eq!(asked, worth, "the parts do not add up to the worth of the burned liATOM");
-                        for (i, v) in VALS.iter().enumerate() {
+                        if pre_cfg.mode == Mode::Pack {
+                            // pack first, leader last
+                            let got: Vec<u128> = VALS.iter().map(|v| parts.iter().filter(|(pv, _, _)| pv == v).map(|(_, a, _)| *a).sum()).collect();
+                            if let Err(e) = pack_exit_ok(&pre_weights, &stakes, &got, worth, &pre_inflow) {
+                                prop_assert!(false, "pack-mode instant exit: {}", e);
+                            }
+                        }
+                        for (i, v) in VALS.iter().enumerate().filter(|_| pre_cfg.mode == Mode::Balanced) {
                             let got: u128 = parts.iter().filter(|(pv, _, _)| pv == v).map(|(_, a, _)| *a).sum();
                             let fair = muldiv(worth, stakes[i], total);
                             prop_assert!(
@@ -1443,6 +1473,15 @@ impl Sim {
                 self.tx(&admin, ExecuteMsg::UpdateValidators { validators }, None);
                 if let Some(min) = rebalance {
                     self.tx(&admin, ExecuteMsg::Rebalance { min_move: Some(Uint128::new(*min as u128)) }, None);
+                }
+            }
+            Op::SetMode { pack } => {
+                self.diff_off = true;
+                let admin = self.admin.clone();
+                let mode = if *pack { Mode::Pack } else { Mode::Balanced };
+                let ok = self.tx(&admin, ExecuteMsg::SetMode { mode }, None);
+                if ok {
+                    prop_assert_eq!(self.cfg().mode, mode);
                 }
             }
             Op::Pause { mode } => {
@@ -1686,6 +1725,24 @@ impl Sim {
             return Err(TestCaseError::fail(e));
         }
         self.check_invariants(&format!("{op:?}"))?;
+
+        // Pack mode: new ATOM, rewards and the leftovers of an exit go to the leader only, so no other
+        // validator's stake grows in these operations (unless the leader holds nothing and the sweep falls back).
+        if pre_cfg.mode == Mode::Pack && self.cfg().mode == Mode::Pack {
+            if matches!(op, Op::Deposit { .. } | Op::Harvest | Op::Submit | Op::Redeem { .. } | Op::RedeemShares { .. }) {
+                let leader = pre_weights[0].validator.as_str();
+                let li = VALS.iter().position(|v| *v == leader);
+                if li.is_some_and(|i| pre_stakes[i] > 0) {
+                    for (i, v) in VALS.iter().enumerate() {
+                        let now = self.contract_delegation(v);
+                        prop_assert!(
+                            Some(i) == li || now <= pre_stakes[i],
+                            "pack mode: {} grew {} -> {} in {:?} (the leader is {})", v, pre_stakes[i], now, op, leader
+                        );
+                    }
+                }
+            }
+        }
 
         // supply audit: liATOM supply changes only through Deposit (mint at the current rate), DepositTokenizedShares
         // (mint at the current rate for the delegation the redemption added), Redeem and RedeemToShares (burn exactly the attached amount).
@@ -2010,6 +2067,9 @@ impl Sim {
 
     /// Every transaction goes through the reference model: prediction before, comparison after.
     fn tx(&mut self, sender: &Addr, msg: ExecuteMsg, funds: Option<Coin>) -> bool {
+        if self.diff_off {
+            return self.tx_inner(sender, msg, funds);
+        }
         let call = self.to_call(sender, &msg, &funds);
         self.sync();
         // the contract's view of the world must still equal the model's before anything happens
@@ -2038,6 +2098,66 @@ impl Sim {
         self.report_diffs(&call, diffs);
         ok
     }
+}
+
+/// Pack mode, an exit that took `got[i]` from `VALS[i]` out of `stakes[i]`, worth `worth` ATOM: the pack gives
+/// first (most stake above its floor first), nothing is taken below a floor while the leader still has stake,
+/// and the leader gives only once the pack is down to its floors.
+fn pack_exit_ok(weights: &[ValidatorWeight], stakes: &[u128], got: &[u128], worth: u128, inflow: &[u128]) -> Result<(), String> {
+    let tol = 10 * VALS.len() as u128 + 3;
+    let total: u128 = stakes.iter().sum();
+    let left = total.saturating_sub(worth);
+    // the stake that came in through LSM and has not left yet goes first (largest first, never the leader's):
+    // take it out of the picture and check the rest as an exit of what is still to be taken
+    let leader_name = weights[0].validator.as_str();
+    let mut order: Vec<usize> = (0..VALS.len()).filter(|i| VALS[*i] != leader_name).collect();
+    order.sort_by(|a, b| inflow[*b].min(stakes[*b]).cmp(&inflow[*a].min(stakes[*a])).then(VALS[*a].cmp(VALS[*b])));
+    let mut need = worth;
+    let mut stakes: Vec<u128> = stakes.to_vec();
+    let mut got: Vec<u128> = got.to_vec();
+    for i in order {
+        let t = inflow[i].min(stakes[i]).min(need);
+        if t > got[i] + tol {
+            return Err(format!("{} holds {} that came in through LSM but gave only {} of the {} to take first", VALS[i], inflow[i].min(stakes[i]), got[i], t));
+        }
+        let t = t.min(got[i]);
+        stakes[i] -= t;
+        got[i] -= t;
+        need -= t;
+    }
+    let worth = need;
+    let stakes = &stakes[..];
+    let got = &got[..];
+    let leader = weights[0].validator.as_str();
+    let floor = |v: &str| -> u128 {
+        weights.iter().find(|w| w.validator == v).map(|w| left * w.weight_bps as u128 / 10_000).unwrap_or(0)
+    };
+    let li = VALS.iter().position(|v| *v == leader).ok_or("leader not among the simulated validators")?;
+    let leader_empty = got[li] + tol >= stakes[li];
+    for (i, v) in VALS.iter().enumerate() {
+        if i == li {
+            continue;
+        }
+        let rest = stakes[i] - got[i].min(stakes[i]);
+        if got[i] > tol && rest + tol < floor(v) && !leader_empty {
+            return Err(format!("{v} was taken below its floor {} (stake {}, took {}, leader took {} of {})", floor(v), stakes[i], got[i], got[li], stakes[li]));
+        }
+        if got[li] > tol && rest > floor(v) + tol {
+            return Err(format!("the leader gave {} while {v} still holds {rest} above its floor {}", got[li], floor(v)));
+        }
+        for (j, w) in VALS.iter().enumerate() {
+            if j == li || j == i || got[i] <= tol {
+                continue;
+            }
+            let ex_i = stakes[i].saturating_sub(floor(v));
+            let ex_j = stakes[j].saturating_sub(floor(w));
+            let rest_j = stakes[j] - got[j].min(stakes[j]);
+            if ex_j > ex_i + tol && rest_j > floor(w) + tol {
+                return Err(format!("{v} (excess {ex_i}) gave while {w} (excess {ex_j}) was left above its floor"));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn run_sequence(ops: Vec<Op>) -> Result<(), TestCaseError> {
@@ -2370,4 +2490,127 @@ proptest! {
     fn s12_old_timing(ops in prop::collection::vec(op_strategy_s12(true), 1..90)) {
         run_sequence_s12(ops, false, false, 0, true)?;
     }
+}
+
+
+// ======================= Pack mode (leader and pack) =======================
+
+impl Sim {
+    /// The admin switches the contract to pack mode right after instantiate (through the plain path: the
+    /// reference model only knows balanced mode and stops watching from here on).
+    fn start_in_pack(&mut self) {
+        self.diff_off = true;
+        let admin = self.admin.clone();
+        assert!(self.tx(&admin, ExecuteMsg::SetMode { mode: Mode::Pack }, None), "{:?}", self.last_err);
+    }
+}
+
+fn op_strategy_pack(with_slash: bool) -> BoxedStrategy<Op> {
+    prop::strategy::Union::new_weighted(vec![
+        (6, op_strategy_x(with_slash, true, true)),
+        (4, s12_new_ops()),
+        (2, any::<bool>().prop_map(|pack| Op::SetMode { pack }).boxed()),
+    ])
+    .boxed()
+}
+
+fn run_sequence_pack(ops: Vec<Op>, whale: bool, start_pack: bool, roles: u8) -> Result<(), TestCaseError> {
+    let mut sim = Sim::new_cfg(whale, true, roles);
+    if start_pack {
+        sim.start_in_pack();
+    }
+    for op in &ops {
+        sim.run(op)?;
+    }
+    sim.drain_check()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(64), max_shrink_iters: 3000, ..ProptestConfig::default() })]
+
+    /// pack mode from the start, no slashing
+    #[test]
+    fn pack_noslash(ops in prop::collection::vec(op_strategy_pack(false), 1..90)) {
+        run_sequence_pack(ops, false, true, 0)?;
+    }
+    /// pack mode from the start, slashing, large validators
+    #[test]
+    fn pack_slash_whale(ops in prop::collection::vec(op_strategy_pack(true), 1..90)) {
+        run_sequence_pack(ops, true, true, 0)?;
+    }
+    /// pack mode from the start, slashing, small validators
+    #[test]
+    fn pack_slash_small(ops in prop::collection::vec(op_strategy_pack(true), 1..90)) {
+        run_sequence_pack(ops, false, true, 0)?;
+    }
+    /// balanced first, the mode switches back and forth with stake in place
+    #[test]
+    fn pack_switching(ops in prop::collection::vec(op_strategy_pack(true), 1..90)) {
+        run_sequence_pack(ops, true, false, 0)?;
+    }
+    /// admin = keeper = depositor = redeemer
+    #[test]
+    fn pack_same_actor(ops in prop::collection::vec(op_strategy_pack(true), 1..90)) {
+        run_sequence_pack(ops, false, true, 1)?;
+    }
+}
+
+/// A fixed pack-mode run that must actually exercise the pack: stake brought by an LSM deposit sits at a
+/// pack validator, and an exit takes it first.
+#[test]
+fn pack_smoke_sequence() {
+    let mut sim = Sim::new_cfg(true, true, 0);
+    sim.start_in_pack();
+    let ops = vec![
+        Op::Deposit { user: 0, amount: 4_000_000_000 },
+        Op::UserDelegate { user: 1, val: 1, amount: 2_000_000_000 },
+        Op::UserTokenize { user: 1, val: 1, pct: 100 },
+        Op::DepositShares { user: 1, pick: 0 },
+        Op::Deposit { user: 2, amount: 1_000_000_000 },
+        Op::RedeemShares { user: 0, pct: 30 },
+        Op::Redeem { user: 2, pct: 50 },
+        Op::Accrue { val: 1, amount: 50_000_000 },
+        Op::Harvest,
+        Op::AdvEpoch,
+        Op::Submit,
+    ];
+    for op in &ops {
+        sim.run(op).unwrap_or_else(|e| panic!("{op:?}: {e}"));
+    }
+    assert!(sim.contract_delegation("val2") > 0 || sim.contract_delegation("val1") > 0);
+    let before = sim.contract_delegation("val2");
+    assert!(before > 0, "the LSM deposit did not put stake at the pack validator");
+}
+
+/// The review's cycle: stake of a pack validator is brought in through LSM and the same value leaves at once.
+/// The deposited validator's stake must end where it was (the exit takes the inflow first), whatever the
+/// excess ordering would have said.
+#[test]
+fn pack_lsm_deposit_and_immediate_exit_is_a_wash_for_the_validator() {
+    let mut sim = Sim::new_cfg(true, true, 0);
+    sim.start_in_pack();
+    let ops = vec![
+        Op::Deposit { user: 0, amount: 3_000_000_000 },
+        Op::UserDelegate { user: 1, val: 1, amount: 1_000_000_000 },
+        Op::UserDelegate { user: 2, val: 2, amount: 600_000_000 },
+        Op::UserTokenize { user: 2, val: 2, pct: 100 },
+    ];
+    for op in &ops {
+        sim.run(op).unwrap_or_else(|e| panic!("{op:?}: {e}"));
+    }
+    let v3_before = sim.contract_delegation("val3");
+    sim.run(&Op::DepositShares { user: 2, pick: 0 }).unwrap_or_else(|e| panic!("{e}"));
+    let brought = sim.contract_delegation("val3") - v3_before;
+    assert!(brought > 500_000_000, "the deposit did not put stake at val3: {brought}");
+    // user 2 now holds the liATOM and leaves at once with all of it
+    let all = sim.li_of(&sim.users[2].clone()) as u64;
+    sim.run(&Op::RedeemShares { user: 2, pct: 100 }).unwrap_or_else(|e| panic!("{e}"));
+    let _ = all;
+    let after = sim.contract_delegation("val3");
+    assert!(
+        after <= v3_before + 40,
+        "val3 kept {} of the {} that came in",
+        after.saturating_sub(v3_before),
+        brought
+    );
 }

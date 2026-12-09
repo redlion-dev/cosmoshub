@@ -1,7 +1,7 @@
 use cosmwasm_schema::{cw_serde, QueryResponses};
 use cosmwasm_std::{Decimal, Uint128};
 
-use crate::state::{PauseMode, ValidatorWeight};
+use crate::state::{Mode, PauseMode, ValidatorWeight};
 
 #[cw_serde]
 #[serde(deny_unknown_fields)]
@@ -20,6 +20,10 @@ pub struct InstantiateMsg {
     pub denom_creation_fee: Uint128,
     pub validators: Vec<ValidatorWeight>,
 }
+
+/// Migration message: nothing to say yet.
+#[cw_serde]
+pub struct MigrateMsg {}
 
 #[cw_serde]
 #[serde(deny_unknown_fields)]
@@ -68,6 +72,8 @@ pub enum ExecuteMsg {
     /// Validators dropped from the weight list are drained completely. Moves below `min_move`
     /// (default 1 ATOM) are skipped, at most 8 moves per call.
     Rebalance { min_move: Option<Uint128> },
+    /// Switch between `balanced` (weights are targets) and `pack` (leader and pack). Stake is not moved.
+    SetMode { mode: Mode },
     /// Block new deposits (and, with `full`, also new redemptions). `claim`, `finalize_batch`,
     /// `harvest` and `submit_unbonding` keep working in every mode.
     Pause { mode: PauseMode },

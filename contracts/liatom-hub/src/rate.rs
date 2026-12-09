@@ -111,6 +111,115 @@ pub fn split_by_stake(
     Some(parts)
 }
 
+/// Pack mode: splits an exit of `amount` over the stakes. `weights[0]` is the leader; every other
+/// validator (listed or not) is the pack. A listed validator's weight is a floor: what an exit leaves it is at
+/// least that share of the delegations remaining after the exit (an unlisted validator has no floor).
+/// First the stake that came into the pack through LSM and has not left yet (`inflow`, per validator, largest
+/// first, never more than the validator holds), so that bringing stake in and leaving at once is a wash.
+/// Then the pack gives, the one with the most stake above its floor first (ties by name); then the leader;
+/// anything still missing (a leader with too little stake) comes from the pack's remaining stake, largest first.
+/// Returns `None` if `amount` exceeds the total stake. Parts sum to exactly `amount`, zero parts are dropped.
+pub fn split_pack(
+    amount: Uint128,
+    weights: &[ValidatorWeight],
+    stakes: &[(String, Uint128)],
+    inflow: &[(String, Uint128)],
+) -> Option<Vec<(String, Uint128)>> {
+    let total: Uint128 = stakes.iter().map(|(_, a)| *a).sum();
+    if amount > total {
+        return None;
+    }
+    let leader = weights.first().map(|w| w.validator.as_str());
+    let left = total - amount;
+    let add = |parts: &mut Vec<(String, Uint128)>, v: &str, a: Uint128| match parts.iter_mut().find(|(n, _)| n == v) {
+        Some((_, p)) => *p += a,
+        None => parts.push((v.to_string(), a)),
+    };
+    // 1. the inflow
+    let mut parts: Vec<(String, Uint128)> = vec![];
+    let mut need = amount;
+    let mut stakes: Vec<(String, Uint128)> = stakes.to_vec();
+    let mut fresh: Vec<(String, Uint128)> = inflow
+        .iter()
+        .filter(|(v, a)| Some(v.as_str()) != leader && !a.is_zero())
+        .map(|(v, a)| {
+            let held = stakes.iter().filter(|(n, _)| n == v).map(|(_, s)| *s).sum::<Uint128>();
+            (v.clone(), (*a).min(held))
+        })
+        .collect();
+    fresh.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    for (v, a) in fresh {
+        let take = a.min(need);
+        if take.is_zero() {
+            continue;
+        }
+        add(&mut parts, &v, take);
+        need -= take;
+        if let Some((_, s)) = stakes.iter_mut().find(|(n, _)| *n == v) {
+            *s -= take;
+        }
+    }
+    let stakes = &stakes[..];
+    let floor_of = |v: &str| -> Uint128 {
+        weights
+            .iter()
+            .find(|w| w.validator == v)
+            .map(|w| left.multiply_ratio(w.weight_bps as u128, MAX_BPS as u128))
+            .unwrap_or_default()
+    };
+    let mut pack: Vec<(String, Uint128, Uint128)> = stakes
+        .iter()
+        .filter(|(v, a)| Some(v.as_str()) != leader && !a.is_zero())
+        .map(|(v, a)| (v.clone(), *a, a.saturating_sub(floor_of(v))))
+        .collect();
+    pack.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+
+    let mut taken: Vec<(String, Uint128)> = vec![];
+    for (v, _, excess) in &pack {
+        let take = (*excess).min(need);
+        if !take.is_zero() {
+            add(&mut parts, v, take);
+            need -= take;
+        }
+        taken.push((v.clone(), take));
+    }
+    if let Some(l) = leader {
+        let have = stakes.iter().filter(|(v, _)| v == l).map(|(_, a)| *a).sum::<Uint128>();
+        let take = have.min(need);
+        if !take.is_zero() {
+            add(&mut parts, l, take);
+            need -= take;
+        }
+    }
+    if !need.is_zero() {
+        let mut rest: Vec<(String, Uint128)> = pack
+            .iter()
+            .map(|(v, a, _)| {
+                let t = taken.iter().find(|(n, _)| n == v).map(|(_, t)| *t).unwrap_or_default();
+                (v.clone(), *a - t)
+            })
+            .collect();
+        rest.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        for (v, room) in rest {
+            let take = room.min(need);
+            if take.is_zero() {
+                continue;
+            }
+            add(&mut parts, &v, take);
+            need -= take;
+        }
+    }
+    Some(parts)
+}
+
+/// Pack mode: the first validator must carry at least as much weight as any other.
+pub fn validate_leader(weights: &[ValidatorWeight]) -> Result<(), ContractError> {
+    match weights.first() {
+        Some(l) if weights.iter().all(|w| w.weight_bps <= l.weight_bps) => Ok(()),
+        _ => Err(ContractError::InvalidWeights {}),
+    }
+}
+
 /// A validator may hold at most 7 unbonding entries on Cosmos Hub. `SubmitUnbonding` adds one
 /// entry per validator per epoch and each lives `unbonding_secs`, so at most
 /// `unbonding_secs / epoch_secs + 1` are live at once. Keeping the ratio at or below 6 leaves room.

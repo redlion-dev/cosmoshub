@@ -57,6 +57,9 @@ pub enum ContractError {
     #[error("fee_bps must be at most 2000")]
     FeeTooHigh {},
 
+    #[error("this is only available in balanced mode")]
+    NotInBalancedMode {},
+
     #[error("unbonding_secs must be positive and at most {max_ratio} epochs long (epoch_secs > 0), so a validator never holds more than 7 unbonding entries")]
     InvalidTiming { max_ratio: u64 },
 

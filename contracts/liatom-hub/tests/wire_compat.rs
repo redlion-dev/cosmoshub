@@ -7,7 +7,7 @@
 
 use cosmwasm_std::{Addr, Decimal, Timestamp, Uint128};
 use liatom_hub::msg::{ExchangeRateResponse, ExecuteMsg, InstantiateMsg, PoolResponse, QueryMsg};
-use liatom_hub::state::{Batch, BatchStatus, Config, PauseMode, ValidatorWeight};
+use liatom_hub::state::{Batch, BatchStatus, Config, Mode, PauseMode, ValidatorWeight};
 use serde_json::{json, Value};
 
 const VALOPER: &str = "cosmosvaloper1red54x4vu6ncz4hq8jw72z2u6he7fkzlyjsle0";
@@ -173,6 +173,7 @@ fn config_response_has_the_types_the_clients_read() {
         pause: Some(PauseMode::DepositsOnly),
         liatom_denom: "factory/cosmos1contract/liatom".into(),
         bond_denom: "uatom".into(),
+        mode: Mode::Balanced,
     };
     let v = serde_json::to_value(&cfg).unwrap();
     // web/src/chain.ts ContractConfig
@@ -188,6 +189,33 @@ fn config_response_has_the_types_the_clients_read() {
     assert_eq!(serde_json::to_value(PauseMode::Full).unwrap(), json!("full"));
     let no_pause = Config { pause: None, ..cfg };
     assert!(serde_json::to_value(&no_pause).unwrap()["pause"].is_null());
+}
+
+#[test]
+fn config_written_before_the_mode_field_existed_reads_as_balanced() {
+    // The state of the contract live today (code 849) has no `mode`: after a migration it must read as
+    // `balanced`, with nothing rewritten.
+    let old = json!({
+        "admin": "cosmos1admin",
+        "pending_admin": null,
+        "treasury": "cosmos1treasury",
+        "fee_bps": 1000,
+        "epoch_secs": 345600,
+        "unbonding_secs": 1814400,
+        "min_unbonding_secs": 1587600,
+        "min_deposit": "1000000",
+        "max_tvl": "300000000",
+        "pause": null,
+        "liatom_denom": "factory/cosmos1contract/liatom",
+        "bond_denom": "uatom"
+    });
+    let cfg: Config = serde_json::from_value(old).unwrap();
+    assert_eq!(cfg.mode, Mode::Balanced);
+    // and on the wire the modes are the lowercase words the admin sends
+    assert_eq!(serde_json::to_value(Mode::Pack).unwrap(), json!("pack"));
+    assert_eq!(serde_json::to_value(Mode::Balanced).unwrap(), json!("balanced"));
+    let msg: ExecuteMsg = serde_json::from_value(json!({"set_mode": {"mode": "pack"}})).unwrap();
+    assert!(matches!(msg, ExecuteMsg::SetMode { mode: Mode::Pack }));
 }
 
 #[test]

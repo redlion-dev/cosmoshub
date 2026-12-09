@@ -41,7 +41,7 @@ on Cosmos Hub, see the status in the [README](../README.md).
 | Who | Can do |
 |---|---|
 | Anyone | `Deposit`, `DepositTokenizedShares`, `Redeem`, `RedeemToShares`, `Claim`, and the permissionless maintenance calls `Harvest`, `SubmitUnbonding`, `FinalizeBatch` |
-| Admin | `UpdateConfig`, `UpdateValidators`, `Rebalance`, `Pause`/`Unpause`, `ProposeAdmin`/`AcceptAdmin` |
+| Admin | `UpdateConfig`, `UpdateValidators`, `Rebalance`, `SetMode`, `Pause`/`Unpause`, `ProposeAdmin`/`AcceptAdmin` (`SetMode` and `migrate` exist only in the version after code 849, see architecture.md section 12) |
 | Wasm admin | `MsgMigrateContract`: can replace the code. Users fully trust this key. There is no timelock. |
 
 The admin has no message that mints liATOM, withdraws staked ATOM or rewrites a claim. Treat any path that gives it
