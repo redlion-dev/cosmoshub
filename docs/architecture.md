@@ -189,10 +189,10 @@ The delegation belongs to the contract, not to users. Decision for v1: the contr
 | Validators in the set | one at launch (weight 10000 bps); later 15-30, at most 10% weight each (a recommendation: the contract checks only that weights are unique, non-zero, sum to 10000 and number at most 50) |
 | Ticker / decimals | `liATOM` / 6 |
 
-## 12. Pack mode and `migrate` (the version after code 849)
+## 12. Pack mode and `migrate` (added after code 849)
 
-Code 849 only knows the balanced mode described above. The next version adds a second mode and a `migrate` entry point.
-It is not deployed yet; the source in this repository is that version.
+Code 849 only knows the balanced mode described above. Code 880 adds a second mode and a `migrate` entry point; the
+contract on Cosmos Hub runs code 880.
 
 `Config.mode` is `balanced` (the default, also what a state written by code 849 reads as) or `pack`. The admin switches
 it with `SetMode { mode }`, in either direction, without changing the code; switching clears the LSM inflow marks
