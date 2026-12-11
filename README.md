@@ -5,8 +5,8 @@ CosmWasm contracts and services that Red Lion builds for Cosmos Hub. This reposi
 | Part | Where | State |
 |---|---|---|
 | [liATOM](#liatom): liquid staking | `contracts/liatom-hub` | **live**, limited launch |
-| [Pools](#pools-lending-and-the-price-oracle) (`redlion-amm`) | `contracts/redlion-amm` | not deployed |
-| [Lending](#pools-lending-and-the-price-oracle) (`redlion-lend`) | `contracts/redlion-lend` | not deployed |
+| [Pools](#pools-lending-and-the-price-oracle) (`redlion-amm`) | `contracts/redlion-amm` | code `885` uploaded, no contract yet |
+| [Lending](#pools-lending-and-the-price-oracle) (`redlion-lend`) | `contracts/redlion-lend` | code `886` uploaded, no contract yet |
 | [Price oracle](scripts/oracle/README.md) for lending | `scripts/oracle` | used by nothing yet |
 
 ## liATOM
@@ -44,16 +44,17 @@ bash scripts/dev/mutation-check.sh
 
 ## Pools, lending and the price oracle
 
-**Not deployed: there are no addresses yet, so treat any contract claiming to be one of these as not ours.**
+**The code is uploaded to Cosmos Hub, but we have created no contract from it. Anyone can instantiate an uploaded
+code, so treat any contract running code 885 or 886 as not ours until its address is listed here.**
 
 - `redlion-amm`: constant product (x*y=k) pools with routes of several hops.
 - `redlion-lend`: one code, two markets, lending ATOM or injUSDC against liATOM as collateral. The injUSDC market takes
   prices signed by several independent instances of the oracle service; the ATOM market needs none.
 
-| Code | Checksum (sha256), built from commit `33e4f36` |
-|---|---|
-| `redlion_amm.wasm` | `37dc2a68e35ea3120a410d17e1dccc698a5ba8709fba8e5787eb72babdb51f5c` |
-| `redlion_lend.wasm` | `9b8e3dc4445b432cd15f0360e98246b59bc3242376a2c5aac387d7d54b9b36e5` |
+| Code | Code ID | Checksum (sha256), built from commit `33e4f36` |
+|---|---|---|
+| `redlion_amm.wasm` | `885` | `37dc2a68e35ea3120a410d17e1dccc698a5ba8709fba8e5787eb72babdb51f5c` |
+| `redlion_lend.wasm` | `886` | `9b8e3dc4445b432cd15f0360e98246b59bc3242376a2c5aac387d7d54b9b36e5` |
 
 Review request, assumptions and known limits: [docs/review-amm-lend.md](docs/review-amm-lend.md). They have been
 reviewed by AI models only; there was no audit by people.
