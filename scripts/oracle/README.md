@@ -16,7 +16,7 @@ Price: debt coin units per uatom, times 1e18.
 | USDT/USD, USDC/USD | three sources each; one further than 1% from the median is dropped, two must remain and two alone must be within 1% of each other |
 | median | exchanges further than 2% are dropped, at least 3 must remain |
 | controls | CoinGecko and the 30 minute Osmosis average, once a minute |
-| refusal to sign | USDC more than 2% off $1; or a CoinGecko price at most 180 s old is more than 5% away and Osmosis does not agree either |
+| refusal to sign | USDC more than 2% off $1; or a CoinGecko price at most 180 s old is more than 5% away and Osmosis does not agree either; or no control price agrees and fewer than 4 exchanges do |
 
 An answer that has not arrived within 8 s is dropped.
 

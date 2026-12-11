@@ -41,6 +41,7 @@ MAX_QUOTE_AGE = 30                  # seconds
 MAX_SPREAD = Decimal("0.01")        # between bid and ask
 MAX_OUTLIER = Decimal("0.02")       # from the median of the exchanges
 MIN_EXCHANGES = 3
+MIN_UNCHECKED = 4                  # when no control price agrees
 MAX_STABLE_GAP = Decimal("0.01")    # of a USDT/USD or USDC/USD source from their median
 MIN_STABLE = 2
 MAX_USDC_DEPEG = Decimal("0.02")
@@ -293,6 +294,11 @@ def compute(quotes, controls, now):
     # would silence the oracle during a fall, which is when liquidations need it.
     if "coingecko" in checked and not agreed:
         raise Refuse("the controls disagree: " + " ".join(f"{s}={v:.4f}" for s, v in checked.items()))
+    # With nothing outside the exchanges to compare with, a bare majority of them is not enough.
+    if not agreed:
+        warnings.append("no-control")
+        if len(kept) < MIN_UNCHECKED:
+            raise Refuse(f"no control price and only {len(kept)} exchanges agree")
     return price, {"price_usdc": price, "price_usd": in_usd, "usdt_usd": usdt, "usdc_usd": usdc,
                    "exchanges": votes, "used": sorted(kept), "controls": checked, "warnings": warnings}
 

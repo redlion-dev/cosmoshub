@@ -2,8 +2,8 @@ use cosmwasm_schema::{cw_serde, QueryResponses};
 use cosmwasm_std::{Binary, Uint128};
 
 use crate::state::{
-    Config, OracleConfig, OracleLimits, PauseMode, PendingSigners, PendingThresholds, RateMark, RateModel, RiskParams,
-    SwapConfig,
+    Config, OracleConfig, OracleLimits, PauseMode, PendingSigners, PendingThresholds, PriceMark, RateMark, RateModel,
+    RiskParams, SwapConfig,
 };
 
 #[cw_serde]
@@ -89,8 +89,10 @@ pub enum ExecuteMsg {
     },
     /// New oracle signers, effective after a week.
     SetSigners { signers: Vec<Binary>, threshold: u8 },
-    /// Open to anybody: remember the current hub rate, if the guard accepts it. To be sent about once a day.
-    Poke {},
+    /// Open to anybody: remember the current hub rate, if the guard accepts it. To be sent about once a day. In a
+    /// market with an oracle, signed prices also feed the jump guard; send one every window while the price is
+    /// beyond the anchor.
+    Poke { prices: Option<Vec<SignedPrice>> },
     /// Take the hub rate as it is now, lower or higher.
     AcceptRate {},
     Pause { mode: PauseMode },
@@ -134,6 +136,8 @@ pub struct MarketResponse {
     pub rate_den: Uint128,
     /// What the rate is judged against: the high and the recent rate.
     pub rate_mark: RateMark,
+    /// The last oracle price used and the anchor of the jump guard, in a market with an oracle.
+    pub price_mark: Option<PriceMark>,
     pub liq_threshold_bps: u16,
     pub open_threshold_bps: u16,
     /// Why borrowing / liquidation is not possible now, if it is not (the oracle price aside).

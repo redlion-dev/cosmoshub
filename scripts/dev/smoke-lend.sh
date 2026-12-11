@@ -111,6 +111,8 @@ ok "bob borrows 100 USDC"    $LU bob "$(borrow 100000000 "$(prices 1000000)")"
 ok "alice borrows 100 USDC"  $LU alice "$(borrow 100000000 "$(prices 1000000)")"
 no "borrow over the limit" "loan-to-value" $LU bob "$(borrow 5000000 "$(prices 1000000)")"
 no "borrow on a jumped price" "moved too fast" $LU bob "$(borrow 5000000 "$(prices 1300000)")"
+ok "poke with the jumped price" $LU alice "{\"poke\":{\"prices\":$(prices 1300000)}}"
+[ "$(sq $LU '{"market":{}}' | jq -r .price_mark.anchor_price)" = 1000000000000000000 ] && echo "ok    anchor holds within the window" || { echo "BAD   anchor moved"; exit 1; }
 no "liquidate a healthy position" "not liquidatable" $LU keeper "$(liq $BOB "$(prices 1000000)")" --amount "50000000$USDC"
 no "stranger before the open threshold" "not liquidatable" $LU alice "$(liq $BOB "$(prices 740000)")" --amount "50000000$USDC"
 L0=$(bal $KEEPER "$LI")

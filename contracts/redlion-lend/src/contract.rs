@@ -226,7 +226,7 @@ pub fn execute(deps: DepsMut, env: Env, info: MessageInfo, msg: ExecuteMsg) -> R
             update_config(deps, env, info, update)
         }
         ExecuteMsg::SetSigners { signers, threshold } => set_signers(deps, env, info, signers, threshold),
-        ExecuteMsg::Poke {} => poke(deps, env, info),
+        ExecuteMsg::Poke { prices } => poke(deps, env, info, prices),
         ExecuteMsg::AcceptRate {} => {
             let cfg = admin_only(deps.as_ref(), &info)?;
             let (num, den) = hub::rate(&deps.querier, &cfg.hub)?;
@@ -413,8 +413,14 @@ fn mark_rate(deps: DepsMut, env: &Env, rate: &Rate) -> Result<(), ContractError>
 }
 
 /// Anybody may move the rate guard's marks to a rate that passes it. Only borrowing and withdrawing would do so
-/// otherwise, and after a long quiet spell honest staking yield alone would exceed the allowance.
-fn poke(deps: DepsMut, env: Env, info: MessageInfo) -> Result<Response, ContractError> {
+/// otherwise, and after a long quiet spell honest staking yield alone would exceed the allowance. With signed prices
+/// it also moves the anchor of the price jump guard, by one step at most, towards a price that is beyond it.
+fn poke(
+    mut deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    prices: Option<Vec<SignedPrice>>,
+) -> Result<Response, ContractError> {
     if !info.funds.is_empty() {
         return Err(invalid("poke takes no funds"));
     }
@@ -424,8 +430,10 @@ fn poke(deps: DepsMut, env: Env, info: MessageInfo) -> Result<Response, Contract
         return Err(blocked(rate.borrow_blocked.unwrap_or("the hub rate is not accepted")));
     }
     // A paused market or hub may be paused because its rate is wrong: nothing is raised meanwhile. A fall is
-    // still followed, since liquidations go on while the hub is paused.
-    let paused = if cfg.pause == Some(PauseMode::Full) {
+    // still followed, since liquidations go on while the hub is paused. A fully paused market takes no price.
+    let full = cfg.pause == Some(PauseMode::Full);
+    let prices = prices.filter(|_| !full);
+    let paused = if full {
         Some("paused")
     } else if hub::config(&deps.querier, &cfg.hub)?.pause.is_some() {
         Some("the hub is paused")
@@ -433,16 +441,45 @@ fn poke(deps: DepsMut, env: Env, info: MessageInfo) -> Result<Response, Contract
         None
     };
     match paused {
-        None => mark_rate(deps, &env, &rate)?,
+        None => mark_rate(deps.branch(), &env, &rate)?,
         Some(reason) => {
             let mut mark = RATE_MARK.load(deps.storage)?;
-            if !lower_anchor(&mut mark, &rate) {
+            if lower_anchor(&mut mark, &rate) {
+                RATE_MARK.save(deps.storage, &mark)?;
+            } else if prices.is_none() {
                 return Err(blocked(reason));
             }
-            RATE_MARK.save(deps.storage, &mark)?;
         }
     }
+    if prices.is_some() {
+        walk_price(deps, &env, &cfg, &rate, prices)?;
+    }
     Ok(Response::new().add_attribute("action", "poke"))
+}
+
+/// Takes a signed price into the price mark. One beyond the jump guard moves the anchor by `jump_bps` towards it,
+/// once per window: borrowing reopens by itself after a real move, a forged price needs many visible transactions.
+fn walk_price(
+    deps: DepsMut,
+    env: &Env,
+    cfg: &Config,
+    rate: &Rate,
+    prices: Option<Vec<SignedPrice>>,
+) -> Result<(), ContractError> {
+    let p = priced(deps.as_ref(), env, cfg, rate, prices, false)?;
+    let (Some(mut mark), Some(o)) = (p.mark, &cfg.oracle) else { return Ok(()) };
+    let age = env.block.time.seconds().saturating_sub(mark.anchor_time.seconds());
+    if p.jumped && age >= o.jump_window_secs {
+        let step = mark.anchor_price.multiply_ratio(u128::from(o.jump_bps), BPS);
+        mark.anchor_price = if mark.price > mark.anchor_price {
+            mark.anchor_price.checked_add(step)?
+        } else {
+            mark.anchor_price.checked_sub(step)?
+        };
+        mark.anchor_time = env.block.time;
+    }
+    PRICE_MARK.save(deps.storage, &mark)?;
+    Ok(())
 }
 
 fn oracle_config(deps: Deps, env: &Env, cfg: &Config) -> Result<Option<OracleConfig>, ContractError> {
@@ -488,11 +525,12 @@ fn priced(
         if signed_at < last.signed_at {
             return Err(ContractError::BadPrice { reason: "older than a price already used".into() });
         }
-        if env.block.time.seconds().saturating_sub(last.anchor_time.seconds()) < o.jump_window_secs {
+        // The anchor is never forgotten: it follows a price within `jump_bps` of it, at most once per window.
+        let moved = price.abs_diff(last.anchor_price);
+        jumped = math::greater(&[moved.u128(), BPS], &[last.anchor_price.u128(), o.jump_bps.into()]);
+        if jumped || env.block.time.seconds().saturating_sub(last.anchor_time.seconds()) < o.jump_window_secs {
             mark.anchor_price = last.anchor_price;
             mark.anchor_time = last.anchor_time;
-            let moved = price.abs_diff(last.anchor_price);
-            jumped = math::greater(&[moved.u128(), BPS], &[last.anchor_price.u128(), o.jump_bps.into()]);
         }
     }
     Ok(Priced { quote: quote(price), mark: Some(mark), jumped })
@@ -508,7 +546,7 @@ fn quote_for_borrowing(
     let rate = rate_for_borrowing(deps.as_ref(), env, cfg)?;
     let p = priced(deps.as_ref(), env, cfg, &rate, prices, false)?;
     if p.jumped {
-        return Err(blocked("the price moved too fast; wait a few minutes"));
+        return Err(blocked("the price moved too fast; poke the market with it and wait"));
     }
     if let Some(mark) = &p.mark {
         PRICE_MARK.save(deps.storage, mark)?;
@@ -1141,6 +1179,7 @@ fn market_response(deps: Deps, env: &Env, cfg: &Config) -> Result<MarketResponse
     };
     Ok(MarketResponse {
         rate_mark: RATE_MARK.load(deps.storage)?,
+        price_mark: PRICE_MARK.may_load(deps.storage)?,
         cash: m.cash,
         debt,
         reserves: m.reserves,

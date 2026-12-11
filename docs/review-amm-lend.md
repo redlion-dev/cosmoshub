@@ -24,7 +24,12 @@ None of this is on mainnet yet. This is the last review before the wasm is uploa
 ## Known and accepted, do not report as new
 
 - Whoever sends a transaction may choose any validly signed price within the age limit (shorter for liquidations).
-- Two compromised oracle keys can set any price (bounded only by the jump guard).
+- Two compromised oracle keys can set any price. The jump guard limits what borrowing accepts to one step per window
+  (`Poke` with prices walks its anchor); liquidations do not use it.
+- The very first price of a market has nothing to be compared with: the market is poked with a price before it takes
+  deposits.
+- A one-coin exit from a pool sells the other coin into what remains, at any price impact: the user's choice, to be
+  warned about in the interface.
 - The market does not look at the hub's validators: a slash shows in the hub rate, which every valuation uses. A fall
   of the rate within `max_down_bps` stops nothing; a deeper one below the recent rate stops borrowing and
   liquidations; the same depth below the highest rate stops borrowing only; a too fast rise stops borrowing.

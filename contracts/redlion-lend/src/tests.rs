@@ -925,15 +925,15 @@ fn poking_keeps_a_quiet_market_open() {
         rate += rate * 4 / 10_000;
         w.set_rate(rate, M);
         if day % 7 == 0 {
-            w.run(&anyone, &[], ExecuteMsg::Poke {}).unwrap();
+            w.run(&anyone, &[], ExecuteMsg::Poke { prices: None }).unwrap();
         }
     }
     w.borrow(&b, M, M).unwrap();
     // a jump is not accepted by poking either
     w.set_rate(rate * 12 / 10, M);
     w.later(DAY);
-    blocked(w.run(&anyone, &[], ExecuteMsg::Poke {}), "rose");
-    assert!(w.run(&anyone, &[coin(1, ATOM)], ExecuteMsg::Poke {}).is_err());
+    blocked(w.run(&anyone, &[], ExecuteMsg::Poke { prices: None }), "rose");
+    assert!(w.run(&anyone, &[coin(1, ATOM)], ExecuteMsg::Poke { prices: None }).is_err());
 }
 
 #[test]
@@ -947,7 +947,7 @@ fn slashes_in_steps_never_stop_liquidations() {
         w.later(2 * DAY);
         rate -= rate * bps / 10_000;
         w.set_rate(rate, M);
-        w.run(&anyone, &[], ExecuteMsg::Poke {}).unwrap();
+        w.run(&anyone, &[], ExecuteMsg::Poke { prices: None }).unwrap();
         assert_eq!(w.market().liquidation_blocked, None);
     }
     w.liquidate(&keeper, &b, 10 * M, M).unwrap();
@@ -963,10 +963,10 @@ fn poke_remembers_nothing_during_a_pause() {
     let mut w = World::new(ATOM);
     let anyone = w.user("anyone");
     w.deps.querier.pause = Some("all".into());
-    blocked(w.run(&anyone, &[], ExecuteMsg::Poke {}), "hub is paused");
+    blocked(w.run(&anyone, &[], ExecuteMsg::Poke { prices: None }), "hub is paused");
     w.deps.querier.pause = None;
     w.admin(ExecuteMsg::Pause { mode: PauseMode::Full }).unwrap();
-    blocked(w.run(&anyone, &[], ExecuteMsg::Poke {}), "paused");
+    blocked(w.run(&anyone, &[], ExecuteMsg::Poke { prices: None }), "paused");
 }
 
 #[test]
@@ -976,24 +976,24 @@ fn falls_close_together_or_during_a_hub_pause_do_not_add_up() {
         let mut w = World::new(ATOM);
         let anyone = w.user("anyone");
         w.later(2 * DAY);
-        w.run(&anyone, &[], ExecuteMsg::Poke {}).unwrap();
+        w.run(&anyone, &[], ExecuteMsg::Poke { prices: None }).unwrap();
         if paused {
             w.deps.querier.pause = Some("all".into());
         }
         w.set_rate(965_000, M);
         w.later(3600);
-        w.run(&anyone, &[], ExecuteMsg::Poke {}).unwrap();
+        w.run(&anyone, &[], ExecuteMsg::Poke { prices: None }).unwrap();
         w.later(gap);
         w.set_rate(931_000, M);
         assert_eq!(w.market().liquidation_blocked, None, "{paused}");
-        w.run(&anyone, &[], ExecuteMsg::Poke {}).unwrap();
+        w.run(&anyone, &[], ExecuteMsg::Poke { prices: None }).unwrap();
         assert_eq!(w.market().rate_mark.anchor_num.u128(), 931_000);
         assert_eq!(w.market().rate_mark.num.u128(), M, "the high stays");
         // during a pause nothing goes up
         if paused {
             w.set_rate(932_000, M);
             w.later(2 * DAY);
-            blocked(w.run(&anyone, &[], ExecuteMsg::Poke {}), "hub is paused");
+            blocked(w.run(&anyone, &[], ExecuteMsg::Poke { prices: None }), "hub is paused");
         }
     }
 }
@@ -1075,9 +1075,71 @@ fn a_price_jump_stops_borrowing_but_not_liquidation() {
     // down 30% within the window: borrowing and withdrawal stop, liquidation works
     blocked(w.take_back(&b, 1, 700_000), "too fast");
     w.liquidate(&keeper, &b, 50 * M, 700_000).unwrap();
+    // waiting does not lift the guard, and a liquidation does not move its anchor
     w.later(600);
     w.collateral(&b, 200 * M).unwrap();
+    blocked(w.borrow(&b, 10 * M, 700_000), "too fast");
+    w.liquidate(&keeper, &b, M, 700_000).ok();
+    assert_eq!(anchor(&w), M);
+    poke_price(&mut w, 700_000).unwrap();
+    assert_eq!(anchor(&w), 850_000);
+    // 18% below the new anchor: one more step, a window later
+    poke_price(&mut w, 700_000).unwrap();
+    assert_eq!(anchor(&w), 850_000);
+    w.later(600);
+    poke_price(&mut w, 700_000).unwrap();
+    assert_eq!(anchor(&w), 722_500);
     w.borrow(&b, 10 * M, 700_000).unwrap();
+}
+
+fn anchor(w: &World) -> u128 {
+    w.market().price_mark.unwrap().anchor_price.u128() / (ONE / M)
+}
+
+fn poke_price(w: &mut World, millionths: u128) -> Result<Response, ContractError> {
+    let (anyone, prices) = (w.user("anyone"), w.prices(millionths));
+    w.run(&anyone, &[], ExecuteMsg::Poke { prices })
+}
+
+#[test]
+fn a_quiet_market_does_not_take_any_price() {
+    let mut w = World::new(USDC);
+    let (_, b) = w.position_open(1000 * M, 200 * M, 10 * M);
+    for quiet in [600, 3600, 30 * DAY] {
+        w.later(quiet);
+        blocked(w.borrow(&b, 900 * M, 100 * M), "too fast");
+        blocked(w.take_back(&b, 150 * M, 100 * M), "too fast");
+        blocked(w.borrow(&b, M, 1_150_001), "too fast");
+    }
+    // a forged price walks the anchor by one step a window, no more
+    poke_price(&mut w, 100 * M).unwrap();
+    assert_eq!(anchor(&w), 1_150_000);
+    blocked(w.borrow(&b, 900 * M, 100 * M), "too fast");
+    // within the step the anchor follows the price
+    w.later(600);
+    w.borrow(&b, M, 1_100_000).unwrap();
+    assert_eq!(anchor(&w), 1_100_000);
+}
+
+#[test]
+fn poking_a_price_during_pauses() {
+    let mut w = World::new(USDC);
+    w.position_open(1000 * M, 200 * M, 10 * M);
+    // the price has its own guard: a paused hub does not stop it
+    w.later(600);
+    w.deps.querier.pause = Some("all".into());
+    poke_price(&mut w, 2 * M).unwrap();
+    assert_eq!(anchor(&w), 1_150_000);
+    // a fully paused market takes none
+    w.deps.querier.pause = None;
+    w.admin(ExecuteMsg::Pause { mode: PauseMode::Full }).unwrap();
+    w.later(600);
+    blocked(poke_price(&mut w, 2 * M), "paused");
+    assert_eq!(anchor(&w), 1_150_000);
+
+    let mut a = World::new(ATOM);
+    let (anyone, signed) = (a.user("anyone"), vec![a.sign(0, ONE), a.sign(1, ONE)]);
+    price_error(a.run(&anyone, &[], ExecuteMsg::Poke { prices: Some(signed) }), "no prices");
 }
 
 #[test]

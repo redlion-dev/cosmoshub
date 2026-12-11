@@ -146,7 +146,17 @@ class Price(unittest.TestCase):
         o.compute(q, {"coingecko": {"ATOM/USD": (D("1.2"), NOW - 181)}}, NOW)
         # without any control the exchanges decide, and monitoring is told
         _, info = o.compute(q, {}, NOW)
-        self.assertEqual(info["warnings"], ["no-coingecko", "no-osmosis"])
+        self.assertEqual(info["warnings"], ["no-coingecko", "no-osmosis", "no-control"])
+        # then four of them have to agree, not three
+        del q["okx"]
+        o.compute(q, {}, NOW)
+        del q["bybit"]
+        for controls in ({}, {"coingecko": {"ATOM/USD": (D("1.01"), NOW - 181)}},
+                         {"osmosis": {"ATOM/USDC": (D("1.2"), NOW)}}):
+            with self.assertRaisesRegex(o.Refuse, "no control"):
+                o.compute(q, controls, NOW)
+        # with a control that agrees three are enough
+        o.compute(q, {"coingecko": {"ATOM/USD": (D("1.01"), NOW)}}, NOW)
 
     def test_chain_units(self):
         self.assertEqual(o.chain_price(D("1.01"), 6), 1_010_000_000_000_000_000)
