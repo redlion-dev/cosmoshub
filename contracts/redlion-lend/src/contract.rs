@@ -1,8 +1,8 @@
 #[cfg(not(feature = "library"))]
 use cosmwasm_std::entry_point;
 use cosmwasm_std::{
-    coin, to_json_binary, Addr, BankMsg, Binary, Coin, Deps, DepsMut, Env, MessageInfo, Reply, Response, SubMsg,
-    Timestamp, Uint128, WasmMsg,
+    coin, to_json_binary, Addr, BankMsg, Binary, Coin, Deps, DepsMut, Env, MessageInfo, QuerierWrapper, Reply, Response,
+    SubMsg, Timestamp, Uint128, WasmMsg,
 };
 use serde::Serialize;
 
@@ -48,13 +48,27 @@ pub fn instantiate(
     msg: InstantiateMsg,
 ) -> Result<Response, ContractError> {
     no_funds(&info)?;
-    let hub_addr = deps.api.addr_validate(&msg.hub)?;
-    let hub_config = hub::config(&deps.querier, &hub_addr)?;
-    if msg.debt_denom == hub_config.liatom_denom {
+    let (hub_addr, collateral_denom) = match msg.collateral {
+        Collateral::Liatom { hub } => {
+            let hub = deps.api.addr_validate(&hub)?;
+            let hub_config = hub::config(&deps.querier, &hub)?;
+            if (msg.debt_denom == hub_config.bond_denom) != msg.oracle.is_none() {
+                return Err(invalid("an ATOM market has no oracle; every other debt coin needs one"));
+            }
+            (Some(hub), hub_config.liatom_denom)
+        }
+        Collateral::Coin { denom } => {
+            if msg.oracle.is_none() {
+                return Err(invalid("a coin as collateral needs an oracle"));
+            }
+            if deps.querier.query_supply(&denom)?.amount.is_zero() {
+                return Err(invalid("the collateral coin does not exist"));
+            }
+            (None, denom)
+        }
+    };
+    if msg.debt_denom == collateral_denom {
         return Err(invalid("the debt coin cannot be the collateral"));
-    }
-    if (msg.debt_denom == hub_config.bond_denom) != msg.oracle.is_none() {
-        return Err(invalid("an ATOM market has no oracle; every other debt coin needs one"));
     }
     if deps.querier.query_supply(&msg.debt_denom)?.amount.is_zero() {
         return Err(invalid("the debt coin does not exist"));
@@ -69,7 +83,7 @@ pub fn instantiate(
         keeper: deps.api.addr_validate(&msg.keeper)?,
         hub: hub_addr,
         debt_denom: msg.debt_denom,
-        collateral_denom: hub_config.liatom_denom,
+        collateral_denom,
         risk: msg.risk,
         rates: msg.rates,
         max_up_bps: msg.max_up_bps,
@@ -93,13 +107,29 @@ pub fn instantiate(
             bad_debt: Uint128::zero(),
         },
     )?;
-    let (num, den) = hub::rate(&deps.querier, &cfg.hub)?;
+    let (num, den) = collateral_rate(&deps.querier, &cfg)?;
     RATE_MARK.save(deps.storage, &fresh_mark(num, den, env.block.time))?;
     CONTRACT_INFO.save(deps.storage, &(CONTRACT_NAME.to_string(), VERSION.to_string()))?;
     Ok(Response::new()
         .add_attribute("action", "instantiate")
         .add_attribute("debt_denom", cfg.debt_denom)
         .add_attribute("collateral_denom", cfg.collateral_denom))
+}
+
+/// Value of a collateral unit in the unit the price is quoted for, as (num, den): the hub rate for liATOM, one for
+/// a coin the oracle prices itself. Nothing is asked of anybody in the second case.
+fn collateral_rate(querier: &QuerierWrapper, cfg: &Config) -> Result<(Uint128, Uint128), ContractError> {
+    match &cfg.hub {
+        Some(addr) => hub::rate(querier, addr),
+        None => Ok((Uint128::one(), Uint128::one())),
+    }
+}
+
+fn hub_paused(querier: &QuerierWrapper, cfg: &Config) -> Result<bool, ContractError> {
+    Ok(match &cfg.hub {
+        Some(addr) => hub::config(querier, addr)?.pause.is_some(),
+        None => false,
+    })
 }
 
 fn fresh_mark(num: Uint128, den: Uint128, now: Timestamp) -> RateMark {
@@ -229,7 +259,7 @@ pub fn execute(deps: DepsMut, env: Env, info: MessageInfo, msg: ExecuteMsg) -> R
         ExecuteMsg::Poke { prices } => poke(deps, env, info, prices),
         ExecuteMsg::AcceptRate {} => {
             let cfg = admin_only(deps.as_ref(), &info)?;
-            let (num, den) = hub::rate(&deps.querier, &cfg.hub)?;
+            let (num, den) = collateral_rate(&deps.querier, &cfg)?;
             RATE_MARK.save(deps.storage, &fresh_mark(num, den, env.block.time))?;
             Ok(Response::new()
                 .add_attribute("action", "accept_rate")
@@ -348,7 +378,7 @@ fn fallen(num: Uint128, den: Uint128, base_num: Uint128, base_den: Uint128, bps:
 /// fall below the recent rate (the anchor) looks like a fault in the hub and stops liquidations too. A deeper fall
 /// below the highest rate ever seen, reached in smaller steps, stops only new risk until the admin accepts it.
 fn hub_rate(deps: Deps, env: &Env, cfg: &Config) -> Result<Rate, ContractError> {
-    let (num, den) = hub::rate(&deps.querier, &cfg.hub)?;
+    let (num, den) = collateral_rate(&deps.querier, cfg)?;
     let mark = RATE_MARK.load(deps.storage)?;
     let mut out = Rate { num, den, borrow_blocked: None, liquidation_blocked: None, markable: false };
     if fallen(num, den, mark.anchor_num, mark.anchor_den, cfg.max_down_bps) {
@@ -377,7 +407,7 @@ fn rate_for_borrowing(deps: Deps, env: &Env, cfg: &Config) -> Result<Rate, Contr
     if let Some(reason) = rate.borrow_blocked {
         return Err(blocked(reason));
     }
-    if hub::config(&deps.querier, &cfg.hub)?.pause.is_some() {
+    if hub_paused(&deps.querier, cfg)? {
         return Err(blocked("the hub is paused"));
     }
     Ok(rate)
@@ -435,7 +465,7 @@ fn poke(
     let prices = prices.filter(|_| !full);
     let paused = if full {
         Some("paused")
-    } else if hub::config(&deps.querier, &cfg.hub)?.pause.is_some() {
+    } else if hub_paused(&deps.querier, &cfg)? {
         Some("the hub is paused")
     } else {
         None
@@ -1123,7 +1153,7 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> Result<Binary, ContractErro
                     None => PRICE_MARK.may_load(deps.storage)?.map(|k| k.price),
                 },
             };
-            let value = match (price, hub::rate(&deps.querier, &cfg.hub)) {
+            let value = match (price, collateral_rate(&deps.querier, &cfg)) {
                 (Some(price), Ok((num, den))) => Some(Quote { num, den, price }.value(p.collateral)?),
                 _ => None,
             };

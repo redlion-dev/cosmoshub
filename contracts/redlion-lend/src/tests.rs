@@ -21,6 +21,7 @@ use crate::state::*;
 const ATOM: &str = "uatom";
 const USDC: &str = "ibc/usdc";
 const LIATOM: &str = "factory/hub/liatom";
+const BTC: &str = "ibc/btc";
 const M: u128 = 1_000_000;
 const DAY: u64 = 86_400;
 
@@ -47,7 +48,7 @@ impl Querier for Chain {
                 ok(to_json_binary(&BalanceResponse::new(amount)).unwrap())
             }
             QueryRequest::Bank(BankQuery::Supply { denom }) => {
-                let amount = if denom == ATOM || denom == USDC { 1_000_000 * M } else { 0 };
+                let amount = if denom == ATOM || denom == USDC || denom == BTC { 1_000_000 * M } else { 0 };
                 ok(to_json_binary(&SupplyResponse::new(coin(amount, denom))).unwrap())
             }
             _ if self.down => SystemResult::Err(SystemError::NoSuchContract { addr: "hub".into() }),
@@ -83,6 +84,8 @@ struct World {
     keeper: Addr,
     amm: Addr,
     denom: &'static str,
+    /// The collateral coin.
+    token: &'static str,
     keys: Vec<SigningKey>,
     /// Debt units paid by the mock swap per liATOM unit, times 1e6.
     swap_price: u128,
@@ -124,8 +127,17 @@ fn risk_usdc() -> RiskParams {
 
 impl World {
     fn new(denom: &'static str) -> World {
+        World::with(denom, LIATOM)
+    }
+
+    /// A market with a coin as collateral. The hub of the mock chain is down throughout: such a market must not ask it.
+    fn new_coin(denom: &'static str) -> World {
+        World::with(denom, BTC)
+    }
+
+    fn with(denom: &'static str, token: &'static str) -> World {
         let api = MockApi::default();
-        let chain = Chain { value: M, supply: M, pause: None, down: false, bank: BTreeMap::new() };
+        let chain = Chain { value: M, supply: M, pause: None, down: token != LIATOM, bank: BTreeMap::new() };
         let mut w = World {
             deps: OwnedDeps {
                 storage: MockStorage::new(),
@@ -139,6 +151,7 @@ impl World {
             keeper: api.addr_make("keeper"),
             amm: api.addr_make("amm"),
             denom,
+            token,
             keys: vec![key(1), key(2), key(3)],
             swap_price: M,
         };
@@ -153,14 +166,18 @@ impl World {
             admin: self.admin.to_string(),
             treasury: self.treasury.to_string(),
             keeper: self.keeper.to_string(),
-            hub: self.deps.api.addr_make("hub").to_string(),
+            collateral: if self.token == LIATOM {
+                Collateral::Liatom { hub: self.deps.api.addr_make("hub").to_string() }
+            } else {
+                Collateral::Coin { denom: self.token.to_string() }
+            },
             debt_denom: self.denom.to_string(),
             risk: if usdc { risk_usdc() } else { risk_atom() },
             rates: RateModel { base_bps: 200, optimal_util_bps: 8000, optimal_bps: 1000, max_bps: 6000 },
             max_up_bps: 20,
             max_down_bps: 600,
             swap: Some(SwapConfig { amm: self.amm.to_string(), route: vec![1] }),
-            oracle: usdc.then(|| OracleConfig {
+            oracle: self.priced().then(|| OracleConfig {
                 signers: self.keys.iter().map(public).collect(),
                 threshold: 2,
                 max_age_secs: 60,
@@ -170,6 +187,11 @@ impl World {
                 jump_window_secs: 600,
             }),
         }
+    }
+
+    /// Whether the market takes oracle prices.
+    fn priced(&self) -> bool {
+        self.denom == USDC || self.token != LIATOM
     }
 
     fn user(&self, name: &str) -> Addr {
@@ -308,7 +330,7 @@ impl World {
     /// Two signatures for `price` (debt units per ATOM, in millionths), or nothing in the ATOM market.
     fn prices(&self, millionths: u128) -> Option<Vec<SignedPrice>> {
         let price = millionths * (ONE / M);
-        (self.denom == USDC).then(|| vec![self.sign(0, price), self.sign(1, price)])
+        self.priced().then(|| vec![self.sign(0, price), self.sign(1, price)])
     }
 
     // --- shorthands ---
@@ -323,7 +345,7 @@ impl World {
     }
 
     fn collateral(&mut self, who: &Addr, amount: u128) -> Result<Response, ContractError> {
-        self.run(who, &[coin(amount, LIATOM)], ExecuteMsg::AddCollateral {})
+        self.run(who, &[coin(amount, self.token)], ExecuteMsg::AddCollateral {})
     }
 
     fn take_back(&mut self, who: &Addr, amount: u128, price: u128) -> Result<Response, ContractError> {
@@ -388,7 +410,7 @@ impl World {
         }
         assert_eq!(collateral, market.collateral);
         assert_eq!(scaled, market.scaled_debt);
-        assert!(self.balance(me, LIATOM) >= collateral.u128(), "collateral is not there");
+        assert!(self.balance(me, self.token) >= collateral.u128(), "collateral is not there");
         if !market.shares.is_zero() {
             assert_eq!(shares + MINIMUM_SHARES, market.shares);
         }
@@ -1196,6 +1218,55 @@ fn rate_curve() {
     assert_eq!(u(50, 50, 0), 5000);
 }
 
+// ---------------------------------------------------------------- any coin as collateral
+
+#[test]
+fn a_coin_as_collateral_needs_an_oracle_and_has_to_exist() {
+    for denom in [ATOM, USDC] {
+        let mut w = World::new_coin(denom);
+        let admin = w.admin.clone();
+        let cfg: Config = from_json(query(w.deps.as_ref(), w.env.clone(), QueryMsg::Config {}).unwrap()).unwrap();
+        assert_eq!((cfg.hub, cfg.collateral_denom.as_str()), (None, BTC));
+        let try_init = |w: &mut World, change: &dyn Fn(&mut InstantiateMsg)| {
+            let mut msg = w.init_msg();
+            change(&mut msg);
+            instantiate(w.deps.as_mut(), w.env.clone(), message_info(&admin, &[]), msg)
+        };
+        assert!(try_init(&mut w, &|m| m.oracle = None).is_err());
+        assert!(try_init(&mut w, &|m| m.collateral = Collateral::Coin { denom: "ibc/nothing".into() }).is_err());
+        assert!(try_init(&mut w, &|m| m.collateral = Collateral::Coin { denom: m.debt_denom.clone() }).is_err());
+        assert!(try_init(&mut w, &|_| {}).is_ok());
+    }
+}
+
+#[test]
+fn a_coin_is_valued_by_the_oracle_alone() {
+    let mut w = World::new_coin(ATOM);
+    let (s, b) = (w.user("supplier"), w.user("borrower"));
+    w.supply(&s, 1000 * M).unwrap();
+    w.collateral(&b, 100 * M).unwrap();
+    // at 2 ATOM per coin 100 coins are worth 200 ATOM
+    assert_eq!(w.borrow(&b, 151 * M, 2 * M).unwrap_err(), ContractError::LtvTooHigh {});
+    w.borrow(&b, 150 * M, 2 * M).unwrap();
+    assert_eq!(w.position(&b).value.unwrap().u128(), 200 * M);
+    let market = w.market();
+    assert_eq!((market.rate_num, market.rate_den), (Uint128::one(), Uint128::one()));
+    assert_eq!((market.borrow_blocked, market.liquidation_blocked), (None, None));
+    let keeper = w.keeper.clone();
+    assert_eq!(w.liquidate(&keeper, &b, 10 * M, 2 * M).unwrap_err(), ContractError::Healthy {});
+    // the price falls to 1.7: 150 of 170 is above the 85% threshold
+    w.later(601);
+    w.liquidate(&keeper, &b, 10 * M, 1_700_000).unwrap();
+    assert_eq!(w.balance(&keeper, BTC), 10 * M * 105 / 100 * 10 / 17);
+    w.admin(ExecuteMsg::AcceptRate {}).unwrap();
+    w.run(&keeper, &[], ExecuteMsg::Poke { prices: None }).unwrap();
+    w.repay(&b, 200 * M).unwrap();
+    let left = w.position(&b).collateral.u128();
+    w.take_back(&b, left, M).unwrap();
+    assert_eq!(w.balance(&b, BTC), left);
+    w.check_books(&[s, b]);
+}
+
 // ---------------------------------------------------------------- random histories
 
 #[derive(Debug, Clone)]
@@ -1235,8 +1306,8 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
-fn history(denom: &'static str, ops: Vec<Op>) {
-    let mut w = World::new(denom);
+fn history(denom: &'static str, token: &'static str, ops: Vec<Op>) {
+    let mut w = World::with(denom, token);
     let users: Vec<Addr> = (0..4).map(|i| w.user(&format!("u{i}"))).collect();
     w.supply(&users[0], 500 * M).unwrap();
     for u in &users[1..] {
@@ -1293,6 +1364,8 @@ fn history(denom: &'static str, ops: Vec<Op>) {
                 price = p.into();
                 continue;
             }
+            // a coin priced by the oracle has no hub to be slashed
+            Op::Slash(_) if token != LIATOM => continue,
             Op::Slash(bps) => {
                 let value = w.deps.querier.value * u128::from(10_000 - bps) / 10_000;
                 w.deps.querier.value = value.max(1000);
@@ -1346,12 +1419,17 @@ fn history(denom: &'static str, ops: Vec<Op>) {
 proptest! {
     #[test]
     fn histories_atom(ops in prop::collection::vec(op(), 1..60)) {
-        history(ATOM, ops);
+        history(ATOM, LIATOM, ops);
     }
 
     #[test]
     fn histories_usdc(ops in prop::collection::vec(op(), 1..60)) {
-        history(USDC, ops);
+        history(USDC, LIATOM, ops);
+    }
+
+    #[test]
+    fn histories_coin(ops in prop::collection::vec(op(), 1..60)) {
+        history(USDC, BTC, ops);
     }
 
     /// While the debt is covered with the bonus, liquidating lowers the loan-to-value.

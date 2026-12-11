@@ -1,11 +1,25 @@
 # Review request: pools, lending and the price oracle
 
-None of this is on mainnet yet. This is the last review before the wasm is uploaded.
+Codes 885 (pools) and 886 (lending) are uploaded to Cosmos Hub; we have created no contract from them. The lending
+code is being replaced, and this is the last review before the new wasm is uploaded.
+
+## What changed since commit `33e4f36`: any coin as collateral
+
+`git diff 33e4f36 -- contracts/redlion-lend`. Only redlion-lend changed. Instantiate takes `collateral` instead of
+`hub`:
+
+- `{"liatom":{"hub":"..."}}`: as before.
+- `{"coin":{"denom":"..."}}`: any other coin. The rate is one to one for ever, nothing is asked of a hub, an oracle is
+  mandatory (also when ATOM is lent), and its signers sign **debt units per unit of the collateral**.
+
+Please look first at what this opens: markets that should be refused and are not, the guards with a constant rate
+(`Poke`, `AcceptRate`, pauses), very large or very small prices and coins with other than 6 decimals, the swap route,
+and liATOM markets behaving exactly as before.
 
 ## Three parts, in order of importance
 
-1. `contracts/redlion-lend`: two lending markets, one wasm. Lenders supply ATOM (or injUSDC); borrowers lock liATOM
-   and borrow. liATOM is valued by the hub's own rate (pool value / supply), read by query; the injUSDC market also
+1. `contracts/redlion-lend`: two lending markets, one wasm. Lenders supply one coin; borrowers lock liATOM (or, in
+   a market made for it, any other coin) and borrow. liATOM is valued by the hub's own rate (pool value / supply), read by query; the injUSDC market also
    needs a signed ATOM price carried inside the transaction. A keeper may liquidate from `liq_threshold`, anybody from
    `open_threshold`. Once the collateral no longer covers the debt plus `min_bonus`, only the keeper may liquidate, so
    that only the keeper can write a loss off against the lenders. `LiquidateViaSwap` sells the seized liATOM through
@@ -18,7 +32,8 @@ None of this is on mainnet yet. This is the last review before the wasm is uploa
 ## Assumptions
 
 - Cosmos Hub (gaia v29.1.0), block max_gas 75,000,000. liATOM is a tokenfactory denom with no force-transfer,
-  burn-from or send hooks.
+  burn-from or send hooks. A coin taken as collateral or lent has to be a plain bank coin in the same sense: the
+  admin checks this before making a market.
 - The admin of each contract, including the wasm admin, is trusted (it can migrate).
 
 ## Known and accepted, do not report as new
@@ -35,6 +50,12 @@ None of this is on mainnet yet. This is the last review before the wasm is uploa
   liquidations; the same depth below the highest rate stops borrowing only; a too fast rise stops borrowing.
 - Parameter changes other than lowering thresholds and replacing signers act at once.
 - Until a loss is written off, a lender can still withdraw in full at the others' expense.
+- A price names no coins: it is bound to the market's address, and the signers have to be set up for the right pair.
+  The service in `scripts/oracle` prices only ATOM in USDC so far.
+- A coin with little liquidity can be moved cheaply and the liquidation bonus is at most 10%: such a market is a
+  question of its limits. A cheap coin with many decimals loses price precision.
+- A market with a coin as collateral must not be migrated to code 886, which cannot read its config (migrating
+  forward again repairs it).
 
 ## What to try to break
 
@@ -61,4 +82,4 @@ None of this is on mainnet yet. This is the last review before the wasm is uploa
 ## Building
 
 `bash scripts/build-wasm.sh` builds all three contracts; `cargo test` runs their tests; the local-chain scenarios are
-`scripts/dev/smoke-amm.sh` and `scripts/dev/smoke-lend.sh`.
+`scripts/dev/smoke-amm.sh`, `scripts/dev/smoke-lend.sh` and `scripts/dev/smoke-collateral.sh`.

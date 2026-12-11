@@ -2,7 +2,7 @@ use cosmwasm_schema::{cw_serde, QueryResponses};
 use cosmwasm_std::{Binary, Uint128};
 
 use crate::state::{
-    Config, OracleConfig, OracleLimits, PauseMode, PendingSigners, PendingThresholds, PriceMark, RateMark, RateModel,
+    Collateral, Config, OracleConfig, OracleLimits, PauseMode, PendingSigners, PendingThresholds, PriceMark, RateMark, RateModel,
     RiskParams, SwapConfig,
 };
 
@@ -12,8 +12,8 @@ pub struct InstantiateMsg {
     pub admin: String,
     pub treasury: String,
     pub keeper: String,
-    pub hub: String,
-    /// ATOM, or another coin together with `oracle`.
+    pub collateral: Collateral,
+    /// Any coin but the collateral. Needs `oracle`, unless it is ATOM lent against liATOM.
     pub debt_denom: String,
     pub risk: RiskParams,
     pub rates: RateModel,
@@ -31,7 +31,8 @@ pub struct MigrateMsg {}
 pub struct SignedPrice {
     /// Index of the signer in the config.
     pub signer: u8,
-    /// Debt coin units per ATOM unit, times 1e18.
+    /// Debt coin units per unit of the priced coin, times 1e18. The priced coin is ATOM when the collateral is
+    /// liATOM, and the collateral coin itself otherwise.
     pub price: Uint128,
     /// Unix seconds.
     pub time: u64,
@@ -131,7 +132,8 @@ pub struct MarketResponse {
     pub utilization_bps: Uint128,
     pub borrow_rate_bps: Uint128,
     pub supply_rate_bps: Uint128,
-    /// Hub rate: ATOM per liATOM = num / den. Zero if the hub did not answer.
+    /// Hub rate: ATOM per liATOM = num / den. Zero if the hub did not answer. One to one for a coin that the
+    /// oracle prices itself.
     pub rate_num: Uint128,
     pub rate_den: Uint128,
     /// What the rate is judged against: the high and the recent rate.

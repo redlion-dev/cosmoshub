@@ -60,7 +60,7 @@ CODE=$(store "$LEND_WASM")
 init() { # debt min_debt max_ltv liq open bonus route oracle
   jq -nc --arg a "$D" --arg k "$KEEPER" --arg h "$HUB" --arg amm "$AMM" --arg d "$1" --arg md "$2" \
     --argjson ltv "$3" --argjson liq "$4" --argjson open "$5" --argjson bonus "$6" --argjson route "$7" --argjson oracle "$8" \
-    '{admin:$a,treasury:$a,keeper:$k,hub:$h,debt_denom:$d,
+    '{admin:$a,treasury:$a,keeper:$k,collateral:{liatom:{hub:$h}},debt_denom:$d,
       risk:{max_ltv_bps:$ltv,liq_threshold_bps:$liq,open_threshold_bps:$open,bonus_bps:$bonus,min_bonus_bps:($bonus/4|floor),min_debt:$md,
             supply_cap:"100000000000",borrow_cap:"100000000000",reserve_factor_bps:1000},
       rates:{base_bps:200,optimal_util_bps:8000,optimal_bps:1000,max_bps:6000},

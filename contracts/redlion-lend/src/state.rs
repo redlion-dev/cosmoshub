@@ -57,9 +57,18 @@ pub struct RiskParams {
     pub reserve_factor_bps: u16,
 }
 
+/// What backs the loans of a market. Fixed at instantiate.
+#[cw_serde]
+pub enum Collateral {
+    /// liATOM of this hub, valued at the hub rate; the oracle prices ATOM on top when the debt is not ATOM.
+    Liatom { hub: String },
+    /// Any other coin. The oracle alone values it: its signers sign debt units per unit of this coin.
+    Coin { denom: String },
+}
+
 #[cw_serde]
 pub struct SwapConfig {
-    /// A redlion-amm contract and the pools that turn liATOM into the debt coin.
+    /// A redlion-amm contract and the pools that turn the collateral into the debt coin.
     pub amm: String,
     pub route: Vec<u64>,
 }
@@ -106,8 +115,9 @@ pub struct Config {
     pub treasury: Addr,
     /// Priority liquidator.
     pub keeper: Addr,
-    /// liatom-hub contract. Fixed at instantiate, like the two denoms.
-    pub hub: Addr,
+    /// liatom-hub contract when the collateral is liATOM, nothing otherwise. Fixed at instantiate, like the two
+    /// denoms.
+    pub hub: Option<Addr>,
     pub debt_denom: String,
     pub collateral_denom: String,
     pub risk: RiskParams,
@@ -115,7 +125,7 @@ pub struct Config {
     pub max_up_bps: u16,
     pub max_down_bps: u16,
     pub swap: Option<SwapConfig>,
-    /// `None` when the debt is ATOM: the hub rate alone prices the collateral.
+    /// `None` only for liATOM collateral with ATOM debt: the hub rate alone prices the collateral.
     pub oracle: Option<OracleConfig>,
     pub pause: Option<PauseMode>,
 }

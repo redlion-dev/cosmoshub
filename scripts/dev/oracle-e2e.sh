@@ -41,7 +41,7 @@ HUB=$(inst "$(store "$HUB_WASM")" "$(jq -nc --arg a "$D" --arg v "$VAL" '{admin:
 LI="factory/$HUB/liatom"
 ex $HUB bob '{"deposit":{}}' --amount 500000000uatom >/dev/null
 INIT=$(jq -nc --arg a "$D" --arg k "$(addr keeper)" --arg h "$HUB" --arg d "$USDC" --arg k0 "${PUBS[0]}" --arg k1 "${PUBS[1]}" --arg k2 "${PUBS[2]}" \
-  '{admin:$a,treasury:$a,keeper:$k,hub:$h,debt_denom:$d,
+  '{admin:$a,treasury:$a,keeper:$k,collateral:{liatom:{hub:$h}},debt_denom:$d,
     risk:{max_ltv_bps:5000,liq_threshold_bps:6500,open_threshold_bps:7500,bonus_bps:800,min_bonus_bps:200,min_debt:"10000000",
           supply_cap:"100000000000",borrow_cap:"100000000000",reserve_factor_bps:1000},
     rates:{base_bps:200,optimal_util_bps:8000,optimal_bps:1000,max_bps:8000},
