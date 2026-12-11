@@ -11,7 +11,7 @@ that cannot be exploited (a documentation gap, a missing test, a negative result
 the template in `docs/ai-audit.md`.
 
 Use GitHub's private vulnerability reporting: open the **Security** tab of this repository and choose
-**Report a vulnerability** (<https://github.com/redlion-dev/liatom/security/advisories/new>). Only the maintainers
+**Report a vulnerability** (<https://github.com/redlion-dev/cosmoshub/security/advisories/new>). Only the maintainers
 can see the report.
 
 A useful report has: what is affected (commit, file, function), what an attacker can do, and a failing test or a
@@ -29,7 +29,8 @@ numeric trace that reproduces it. A report that says "nothing found" is also wel
 ## Scope
 
 In scope: the `liatom-hub` contract (`contracts/liatom-hub`), the keeper bot (`scripts/keeper`) and the web
-interface (`web`).
+interface (`web`); also, though not deployed yet, `redlion-amm`, `redlion-lend` (`contracts/`) and the price oracle
+(`scripts/oracle`).
 
 Out of scope: social engineering, denial of service against infrastructure, issues in third-party software
 (Cosmos Hub, CosmWasm, wallets) unless this project's use of it is at fault, and anything that needs a compromised
