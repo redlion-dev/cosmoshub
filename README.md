@@ -6,7 +6,7 @@ CosmWasm contracts and services that Red Lion builds for Cosmos Hub. This reposi
 |---|---|---|
 | [liATOM](#liatom): liquid staking | `contracts/liatom-hub` | **live**, limited launch |
 | [Pools](#pools-lending-and-the-price-oracle) (`redlion-amm`) | `contracts/redlion-amm` | code `885` uploaded, no contract yet |
-| [Lending](#pools-lending-and-the-price-oracle) (`redlion-lend`) | `contracts/redlion-lend` | new version in review, no contract yet |
+| [Lending](#pools-lending-and-the-price-oracle) (`redlion-lend`) | `contracts/redlion-lend` | code `899` uploaded, no contract yet |
 | [Price oracle](scripts/oracle/README.md) for lending | `scripts/oracle` | used by nothing yet |
 
 ## liATOM
@@ -45,7 +45,7 @@ bash scripts/dev/mutation-check.sh
 ## Pools, lending and the price oracle
 
 **The code is uploaded to Cosmos Hub, but we have created no contract from it. Anyone can instantiate an uploaded
-code, so treat any contract running code 885 or 886 as not ours until its address is listed here.**
+code, so treat any contract running code 885, 886 or 899 as not ours until its address is listed here.**
 
 - `redlion-amm`: constant product (x*y=k) pools with routes of several hops.
 - `redlion-lend`: one code, one market per pair of lent coin and collateral. First: ATOM or injUSDC against liATOM. Any
@@ -55,7 +55,7 @@ code, so treat any contract running code 885 or 886 as not ours until its addres
 | Code | Code ID | Built from | Checksum (sha256) |
 |---|---|---|---|
 | `redlion_amm.wasm` | `885` | `33e4f36` | `37dc2a68e35ea3120a410d17e1dccc698a5ba8709fba8e5787eb72babdb51f5c` |
-| `redlion_lend.wasm` | not uploaded | `1f99ba9` | `25b70cc59a4c75fc1eef2494cc1a31ccb890487604d73c7e73e5ba50e2e40277` |
+| `redlion_lend.wasm` | `899` | `1f99ba9` | `25b70cc59a4c75fc1eef2494cc1a31ccb890487604d73c7e73e5ba50e2e40277` |
 | `redlion_lend.wasm`, replaced | `886` | `33e4f36` | `9b8e3dc4445b432cd15f0360e98246b59bc3242376a2c5aac387d7d54b9b36e5` |
 
 Review request, assumptions and known limits: [docs/review-amm-lend.md](docs/review-amm-lend.md). They have been
