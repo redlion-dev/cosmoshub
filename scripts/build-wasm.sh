@@ -26,8 +26,12 @@ RUSTFLAGS="-C target-cpu=mvp -C link-arg=-s -C link-arg=--allow-undefined \
   cargo +"$TOOLCHAIN" build --locked --release --lib --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort
 
 mkdir -p artifacts
-cp target/wasm32-unknown-unknown/release/liatom_hub.wasm artifacts/liatom_hub.wasm
-sha256sum artifacts/liatom_hub.wasm | tee artifacts/checksums.txt
+CONTRACTS="liatom_hub redlion_amm redlion_lend"
+: > artifacts/checksums.txt
+for c in $CONTRACTS; do
+  cp target/wasm32-unknown-unknown/release/$c.wasm artifacts/$c.wasm
+  sha256sum artifacts/$c.wasm | tee -a artifacts/checksums.txt
+done
 {
   echo "rustc: $(rustc +"$TOOLCHAIN" --version)"
   echo "cargo: $(cargo +"$TOOLCHAIN" --version)"
@@ -35,6 +39,8 @@ sha256sum artifacts/liatom_hub.wasm | tee artifacts/checksums.txt
   echo "git: $(git rev-parse HEAD 2>/dev/null || echo unknown)"
 } > artifacts/BUILD-INFO.txt
 
-cosmwasm-check \
-  --available-capabilities iterator,staking,stargate,cosmwasm_1_1,cosmwasm_1_2,cosmwasm_1_3,cosmwasm_1_4,cosmwasm_2_0,cosmwasm_2_1,cosmwasm_2_2 \
-  artifacts/liatom_hub.wasm
+for c in $CONTRACTS; do
+  cosmwasm-check \
+    --available-capabilities iterator,staking,stargate,cosmwasm_1_1,cosmwasm_1_2,cosmwasm_1_3,cosmwasm_1_4,cosmwasm_2_0,cosmwasm_2_1,cosmwasm_2_2 \
+    artifacts/$c.wasm
+done

@@ -1,0 +1,37 @@
+# /etc/systemd/system/redlion-oracle.service
+[Unit]
+Description=redlion-oracle: signed ATOM price for redlion-lend
+After=network-online.target
+Wants=network-online.target time-sync.target
+ConditionPathExists=/etc/redlion-oracle/config.json
+
+[Service]
+User=redlion-oracle
+Group=redlion-oracle
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /opt/redlion-oracle/redlion_oracle.py run /etc/redlion-oracle/config.json
+Restart=always
+RestartSec=5
+
+# the signing key lives here and nowhere else
+StateDirectory=redlion-oracle
+StateDirectoryMode=0700
+UMask=0077
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+CapabilityBoundingSet=
+MemoryMax=200M
+TasksMax=200
+
+[Install]
+WantedBy=multi-user.target
