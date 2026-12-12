@@ -1,7 +1,7 @@
 # Review request: lending with shared collateral (`redlion-lend-v2`)
 
-**Not uploaded to Cosmos Hub.** The code is meant to be uploaded once, and only after an outside review: after the
-upcoming change of the Hub's upload permission, a bug may not be fixable with a new code. Findings are welcome, see
+**Uploaded to Cosmos Hub as code `902`** (built from `26ab4a8`); we have created no contract from it, so treat any
+contract running this code as not ours until its address is listed in the README. Findings are still welcome, see
 [SECURITY.md](../SECURITY.md).
 
 | | |
