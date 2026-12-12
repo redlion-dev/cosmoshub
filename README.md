@@ -7,6 +7,7 @@ CosmWasm contracts and services that Red Lion builds for Cosmos Hub. This reposi
 | [liATOM](#liatom): liquid staking | `contracts/liatom-hub` | **live**, limited launch |
 | [Pools](#pools-lending-and-the-price-oracle) (`redlion-amm`) | `contracts/redlion-amm` | code `885` uploaded, no contract yet |
 | [Lending](#pools-lending-and-the-price-oracle) (`redlion-lend`) | `contracts/redlion-lend` | code `899` uploaded, no contract yet |
+| [Lending with shared collateral](docs/review-lend-v2.md) (`redlion-lend-v2`) | `contracts/redlion-lend-v2` | **not uploaded**, waiting for review |
 | [Price oracle](scripts/oracle/README.md) for lending | `scripts/oracle` | used by nothing yet |
 
 ## liATOM
@@ -60,6 +61,9 @@ code, so treat any contract running code 885, 886 or 899 as not ours until its a
 
 Review request, assumptions and known limits: [docs/review-amm-lend.md](docs/review-amm-lend.md). They have been
 reviewed by AI models only; there was no audit by people.
+
+`redlion-lend-v2`, one pool where several coins together are the collateral, is **not uploaded**:
+[design, known limits and review request](docs/review-lend-v2.md).
 
 Design reference: [Stride](https://github.com/Stride-Labs/stride). License: Apache-2.0.
 

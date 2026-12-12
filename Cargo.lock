@@ -1033,6 +1033,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "redlion-lend-v2"
+version = "0.1.0"
+dependencies = [
+ "cosmwasm-schema",
+ "cosmwasm-std",
+ "cw-storage-plus",
+ "k256",
+ "proptest",
+ "schemars",
+ "serde",
+ "sha2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"

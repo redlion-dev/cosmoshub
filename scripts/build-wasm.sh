@@ -26,7 +26,7 @@ RUSTFLAGS="-C target-cpu=mvp -C link-arg=-s -C link-arg=--allow-undefined \
   cargo +"$TOOLCHAIN" build --locked --release --lib --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort
 
 mkdir -p artifacts
-CONTRACTS="liatom_hub redlion_amm redlion_lend"
+CONTRACTS="liatom_hub redlion_amm redlion_lend redlion_lend_v2"
 : > artifacts/checksums.txt
 for c in $CONTRACTS; do
   cp target/wasm32-unknown-unknown/release/$c.wasm artifacts/$c.wasm
