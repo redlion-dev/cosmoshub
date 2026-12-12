@@ -94,8 +94,10 @@ Accepted, please say if you disagree with any:
    full bonus, although the coin may still be worth its price.
 5. An account is not valued without a price for every coin of its own. A crumb of a coin without a price turns an
    ATOM/liATOM account into one that needs the oracle, and during an oracle outage strangers cannot liquidate it.
-6. A lowered supply cap does not stop existing supplies being switched into collateral (`collateral_enabled` or
-   `max_ltv` 0 does). The mark `over_cap` stays until that part is taken out, even if the cap is raised.
+6. A lowered supply cap does not touch what is already in the pool: a coin supplied before can still be switched
+   into collateral, borrowed against in full and switched back, since the switch does not change the total. To stop
+   new collateral the admin sets `collateral_enabled` to false or `max_ltv` to 0. The mark `over_cap` stays until
+   that part is taken out, even if the cap is raised.
 7. Collateral above the cap still keeps a loan alive: the loss is bounded by the loan, not by the cap.
 8. While the hub does not answer, the `Account` query values liATOM at the highest rate seen without saying so.
 9. The write-off threshold is that of the debt coin the keeper chose to repay.
@@ -112,9 +114,9 @@ Accepted, please say if you disagree with any:
 ## Reviews so far
 
 Four rounds of internal AI review (two reviewers per round, models of the same family as the code's author, so **not
-independent**). No review by people, none from outside yet. The third round found nothing of medium severity or higher;
+independent**). One outside AI review came after them (GLM-5.4, below); no review by people. The third round found nothing of medium severity or higher;
 the changes after it were covered by the fourth round, which found one medium issue, fixed by removing code. That
-removal has been tested but not reviewed.
+removal was covered by the outside review.
 
 | Found (severity where rated medium or higher) | State |
 |---|---|
@@ -128,3 +130,18 @@ removal has been tested but not reviewed.
 | `Poke` failed for every coin when a hub did not answer; liquidations voided by dust or a newer price | fixed |
 | Medium: a retired coin without a price counted as nothing, so debts were written off while the borrower kept it | fixed: the rule is removed |
 | Dead coin as only collateral cannot be written off without a signed price | open, operational (limit 3) |
+
+### Outside AI review of `26ab4a8` (GLM-5.4)
+
+One finding, F-1, rated medium by the reviewer; no disagreement with the accepted limits. The reviewer did not run the
+wasm build or the local chain.
+
+**F-1:** after the admin lowers a supply cap below what the pool holds, `SetCollateral` turns a supply into collateral
+without recording any of it in `over_cap`, so all of it backs borrowing.
+
+**Answer: kept as is**, and limit 6 above now says it in full. The coins were in the pool before the cut and the switch
+does not add to the total; the loan is an ordinary one within `max_ltv`; the admin has `collateral_enabled` and
+`max_ltv` for stopping new collateral. The suggested fix (mark the excess in the switch, as `AddCollateral` does) was in
+the code earlier and was removed: the excess is that of the whole market, so every account that switches is charged
+with it (two accounts that supplied 100 each, and a cap 50 below the total, give a mark of 50 to each), including an
+excess made by somebody else's top-up.
