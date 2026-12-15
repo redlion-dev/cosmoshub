@@ -1,7 +1,8 @@
 # Review request: fee wrapper for USDC over IBC (`redlion-bridge`)
 
-**Not uploaded to Cosmos Hub yet.** This is the review that comes before the upload. Findings are welcome, see
-[SECURITY.md](../SECURITY.md).
+**Uploaded to Cosmos Hub as code `909`** (built from `dcfb944`, the bytes on chain have the sha256 below); we have
+created no contract from it yet, so treat any contract running this code as not ours until its address is listed in the
+README. Findings are still welcome, see [SECURITY.md](../SECURITY.md).
 
 | | |
 |---|---|
@@ -50,10 +51,23 @@ fee: 0.05% by default, at most 1% (a constant in the code), set by the admin, po
 
 ## Reviews so far
 
-Two rounds by two Claude models (Opus and Sonnet): no finding of medium severity or higher; the fixes of both rounds are
-in the code (refund of every inbound transfer that does not fit, always refunding the net amount, `max_fee`, balance
-checks before payouts, the bech32 check, stricter instantiate and amount parsing). **The model that wrote the code is
-among the reviewers**, so a review by someone else is the point of this page.
+- Two rounds by two Claude models (Opus and Sonnet): no finding of medium severity or higher; the fixes of both rounds
+  are in the code (refund of every inbound transfer that does not fit, always refunding the net amount, `max_fee`,
+  balance checks before payouts, the bech32 check, stricter instantiate and amount parsing). The model that wrote the
+  code is among these reviewers.
+- One review by an outside model, GLM-5.3, of this repository at `dcfb944`: **nothing of medium severity or higher**.
+  It found one Low and two Info points, all accepted without a code change so that the binary all three reviews read is
+  the one that was uploaded:
+  - the contract's own address is accepted as admin at instantiate (the admin page cannot produce this, and the address
+    does not exist before the contract does);
+  - a `max_fee` written as a JSON number instead of a string makes the memo fail to parse, so the transfer is refused and
+    refunded (safe; the app writes a string);
+  - coins attached to the instantiate message are not refused (recoverable with `Rescue`).
+  It also checked the bech32 test against BIP-173 vectors with an independent implementation and confirmed that the
+  cost of a mistaken `Release` is one fee, borne by the treasury and never by a user.
+- Still open, because only a live Hub can show it: the real gas and ordering of the callbacks, Injective's exact success
+  acknowledgement and its refund of an `erc20:` coin on an error acknowledgement. We will test one transfer in each
+  direction, one refused inbound and one timed-out outbound with small amounts before anything else.
 
 ## What to try to break
 
