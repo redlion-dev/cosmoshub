@@ -23,10 +23,18 @@ RUSTFLAGS="-C target-cpu=mvp -C link-arg=-s -C link-arg=--allow-undefined \
  --remap-path-prefix=$CARGO_DIR/registry/src=/cargo \
  --remap-path-prefix=$SYSROOT=/rustc \
  --remap-path-prefix=$PWD=/code" \
-  cargo +"$TOOLCHAIN" build --locked --release --lib --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort
+  cargo +"$TOOLCHAIN" build --locked --release --lib --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort --workspace --exclude redlion-bridge
+
+# redlion-bridge needs the `stargate` feature of cosmwasm-std (IBC callbacks). It is built in its own cargo run, because
+# cargo unifies features inside one run and the others would be rebuilt with it: their binaries must stay as they are on chain.
+RUSTFLAGS="-C target-cpu=mvp -C link-arg=-s -C link-arg=--allow-undefined \
+ --remap-path-prefix=$CARGO_DIR/registry/src=/cargo \
+ --remap-path-prefix=$SYSROOT=/rustc \
+ --remap-path-prefix=$PWD=/code" \
+  cargo +"$TOOLCHAIN" build --locked --release --lib --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort -p redlion-bridge
 
 mkdir -p artifacts
-CONTRACTS="liatom_hub redlion_amm redlion_lend redlion_lend_v2"
+CONTRACTS="liatom_hub redlion_amm redlion_lend redlion_lend_v2 redlion_bridge"
 : > artifacts/checksums.txt
 for c in $CONTRACTS; do
   cp target/wasm32-unknown-unknown/release/$c.wasm artifacts/$c.wasm

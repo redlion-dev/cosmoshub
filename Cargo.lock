@@ -1018,6 +1018,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "redlion-bridge"
+version = "0.1.0"
+dependencies = [
+ "cosmwasm-schema",
+ "cosmwasm-std",
+ "cw-storage-plus",
+ "schemars",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "redlion-lend"
 version = "0.1.0"
 dependencies = [

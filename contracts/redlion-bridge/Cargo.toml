@@ -1,0 +1,22 @@
+[package]
+name = "redlion-bridge"
+description = "Fee wrapper for USDC moving between the Cosmos Hub and Injective over IBC (the CCTP part runs outside the Hub)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+library = []
+
+[dependencies]
+# `stargate` is needed for IBC messages and callbacks. It is a difference from the other contracts, so this crate is built
+# on its own (scripts/build-wasm.sh), never in the same cargo run as they are: that keeps their binaries unchanged.
+cosmwasm-std = { version = "~2.2", features = ["staking", "stargate", "cosmwasm_2_2"] }
+cosmwasm-schema = "~2.2"
+cw-storage-plus = "2.0"
+schemars = "0.8"
+serde = { version = "1", default-features = false, features = ["derive"] }
+thiserror = "2"
