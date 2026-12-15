@@ -1,8 +1,8 @@
 # Review request: fee wrapper for USDC over IBC (`redlion-bridge`)
 
-**Uploaded to Cosmos Hub as code `909`** (built from `dcfb944`, the bytes on chain have the sha256 below); we have
-created no contract from it yet, so treat any contract running this code as not ours until its address is listed in the
-README. Findings are still welcome, see [SECURITY.md](../SECURITY.md).
+**Uploaded to Cosmos Hub as code `909`** (built from `dcfb944`, the bytes on chain have the sha256 below). Our contract
+is `cosmos16e4s2mmvsnck0x4z2ykuznt5h83ylxdpekva9xz4wvx8z8uyuw2sgw2fv8` (fee 5 bps); treat any other contract running this
+code as not ours. Findings are still welcome, see [SECURITY.md](../SECURITY.md).
 
 | | |
 |---|---|
@@ -65,9 +65,13 @@ fee: 0.05% by default, at most 1% (a constant in the code), set by the admin, po
   - coins attached to the instantiate message are not refused (recoverable with `Rescue`).
   It also checked the bech32 test against BIP-173 vectors with an independent implementation and confirmed that the
   cost of a mistaken `Release` is one fee, borne by the treasury and never by a user.
-- Still open, because only a live Hub can show it: the real gas and ordering of the callbacks, Injective's exact success
-  acknowledgement and its refund of an `erc20:` coin on an error acknowledgement. We will test one transfer in each
-  direction, one refused inbound and one timed-out outbound with small amounts before anything else.
+- **Live test on mainnet, 15 December 2026, with 0.1 USDC each way** (tx `66BD7237…` inbound, `9A249414…` and `4AC1099D…`
+  outbound): both directions worked as designed. The destination callback and both source callbacks (send and
+  acknowledgement) ran with `callback_result: success` and used well under the 1,000,000 cap (the Hub's limits for them
+  were 233,095, 275,136 and 171,313 gas); the user received 99,950 of 100,000, the treasury 50 per direction, and the
+  contract ended with an empty balance and `fees_held` 0. Injective's success acknowledgement was accepted.
+- Still open: Injective's refund of an `erc20:` coin after an error acknowledgement (a refused inbound transfer) and a
+  timed-out outbound transfer have not been exercised on the live chain; both are covered by unit tests only.
 
 ## What to try to break
 
