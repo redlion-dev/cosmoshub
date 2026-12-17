@@ -583,7 +583,8 @@ fn value_in(pool: &Pool, denom: &str, amount0: Uint128, amount1: Uint128) -> Opt
 }
 
 fn check_size(cfg: &Config, pool: &Pool, position: &Position) -> Result<(), ContractError> {
-    // rounded up, so that a deposit of exactly the minimum passes
+    // holdings rounded up; the conversion between the coins rounds down, so a deposit worth exactly the
+    // minimum can fall a unit short of it
     let (a0, a1) = holdings(pool, position, position.liquidity, true)?;
     match value_in(pool, &cfg.min_position.denom, a0, a1) {
         Some(v) if v < Uint512::from(cfg.min_position.amount) => {

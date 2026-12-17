@@ -42,7 +42,8 @@ liquidate through it.
 4. Only the owner touches a position.
 5. A deposit followed by a withdrawal, or a swap there and back, gains nothing.
 6. One pool can never pay out the coins of another; a hostile coin or pool does not affect other pools.
-7. The admin cannot take the coins of a pool.
+7. No message of the contract lets the admin take the coins of a pool. (Whoever holds the chain-level migration
+   right of the contract can replace its code, and with it every rule here.)
 
 ## Known and accepted limits
 
@@ -60,6 +61,25 @@ Report these only if you can show they are worse than described.
 - Swaps are exact input and are never filled in part.
 - `Decrease` and `Collect` send both coins in one bank message: a coin that cannot be sent holds back the other one of
   that pool.
+
+## Reviews so far
+
+AI models only; no audit by people.
+
+| Date | Model | Commit | Result |
+|---|---|---|---|
+| 2026-12-17 | two other models, before publication | unpublished | no loss or lock of funds; the findings are the limits listed above |
+| 2026-12-17 | GLM (`glm-5.3`) | `0281718` | no High, Medium or Low defect; four informational notes |
+
+The notes of GLM, as we read them:
+
+- Rounding dust of fees stays in the pool and nobody can claim it. By design: every rounding favours the pool.
+- A comment promised that a deposit worth exactly the smallest position passes; the conversion between the coins can
+  leave it a unit short. The comment is corrected, the code is unchanged.
+- `Observe` loses precision at prices beyond about 10^18 either way. It is not an oracle.
+- `Simulate` and `SimulateAdd` refuse during a pause. By design.
+
+GLM did not run the gas measurement, the wasm build or a live chain.
 
 ## Instructions for a reviewer (human or model)
 
