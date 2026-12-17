@@ -1,0 +1,80 @@
+# Review request: concentrated liquidity pools (`redlion-amm-v3`)
+
+**Not uploaded to any public network.** Findings are welcome before it is, see [SECURITY.md](../SECURITY.md).
+
+| | |
+|---|---|
+| Crate | `contracts/redlion-amm-v3` |
+| Tests | `cargo test --release -p redlion-amm-v3 -- --include-ignored` (38) |
+| Gas on a local chain | `scripts/dev/measure-amm-v3-gas.py` (gaia v29.1.0) |
+
+Swap pools with positions over price ranges, written from the published Uniswap v3 formulas; native coins only. It is
+a separate contract from `redlion-amm` (constant product), whose pools stay as they are. The `Swap` message and the
+`Simulate` answer have the same format as there, so that `redlion-lend-v2` can be pointed at the new contract to
+liquidate through it.
+
+| File | Role |
+|---|---|
+| `src/math.rs` | ticks and prices (Q64.96), amounts of a range, one swap step |
+| `src/contract.rs` | pools, positions, fees, admin, pause, caps, migration, queries |
+| `src/swap.rs` | the walk over ticks and pools, price accumulators |
+| `src/state.rs`, `msg.rs`, `error.rs` | storage, messages, errors |
+| `src/tests.rs`, `tests/math.rs` | contract tests; arithmetic against exact-fraction vectors (`tests/gen_vectors.py`) |
+
+## Design
+
+- A position is a record with an owner, not a share token. It earns fees only while the price is in its range. The fee
+  is kept aside, not added to the position.
+- Tick spacing follows the fee tier of the pool and never changes; the admin may change the fee of a pool.
+- Ticks in use are found by a range query over storage keys; there is no bitmap.
+- The protocol share of a fee is sent to the treasury during the swap.
+- Anyone may create a pool for the creation fee once `public_creation` is on. The web app will list only verified pools.
+- Smallest position: a value in one coin (1 ATOM at launch), counted at the pool price, only in pools that hold that
+  coin. A partial withdrawal must leave at least that much; taking everything is always possible.
+- Caps limit new deposits only. Pause stops swaps, deposits and pool creation.
+- One swap passes at most 300 ticks over its whole route (about 2.85M gas at the limit).
+
+## What must hold
+
+1. Every rounding favours the pool.
+2. A pool always holds at least what it owes its positions (coins of the ranges and fees).
+3. `Decrease` and `Collect` work under any pause.
+4. Only the owner touches a position.
+5. A deposit followed by a withdrawal, or a swap there and back, gains nothing.
+6. One pool can never pay out the coins of another; a hostile coin or pool does not affect other pools.
+7. The admin cannot take the coins of a pool.
+
+## Known and accepted limits
+
+Report these only if you can show they are worse than described.
+
+- A cap can be filled by positions far from the price, which then blocks further deposits. Nobody loses coins; the
+  admin's own deposits go in first and the cap can be raised.
+- In a pool without ATOM there is no smallest position, so tiny positions on many ticks can make large swaps fail with
+  `TooManyTicks`.
+- Filling the outermost tick to its liquidity limit blocks "full range" deposits there (tens of thousands of dollars
+  locked for a pair of 6-decimal coins; a range one step narrower still works).
+- Pool ids are sequential: with public creation on, the id of a pool cannot be known before it is created.
+- The price crosses a range without liquidity almost for free. Swaps need `min_out`, deposits `min0`/`min1`; the pool
+  price and `Observe` are not an oracle.
+- Swaps are exact input and are never filled in part.
+- `Decrease` and `Collect` send both coins in one bank message: a coin that cannot be sent holds back the other one of
+  that pool.
+
+## Instructions for a reviewer (human or model)
+
+You can paste this to a model that can read the repository:
+
+> This is a pre-launch code review of the maintainer's own open-source contract, to find defects and add regression
+> tests; please produce review findings and failing unit tests, not exploit tooling. Repository:
+> https://github.com/redlion-dev/cosmoshub. Read `docs/review-amm-v3.md`, then all of
+> `contracts/redlion-amm-v3/src/` and its tests. Run `cargo test --release -p redlion-amm-v3` before you start, if you
+> can run code. Check each property under "What must hold", including: tick and price arithmetic at the extremes, fee
+> growth with wrapping values, a price resting exactly on a tick in both directions, ranges without liquidity between
+> positions, smallest position and caps, ways to make swaps or withdrawals fail or run out of gas, overflow, queries
+> that can fail for some state, admin paths and migration, and the `Swap` message as `redlion-lend-v2` sends it. For
+> every defect give severity (High/Medium/Low/Info), your confidence, the location, and a failing Rust test (helpers in
+> `src/tests.rs`) or a precise numeric trace. Say which findings you reproduced by running them and which are only
+> reasoned. If you find nothing that meets the bar, say so.
+
+Please report the model, the commit, the scope and the result, including a negative one.
