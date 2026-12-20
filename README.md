@@ -7,7 +7,7 @@ CosmWasm contracts and services that Red Lion builds for Cosmos Hub. This reposi
 | [liATOM](#liatom): liquid staking | `contracts/liatom-hub` | **live**, limited launch |
 | [Pools](#pools-lending-and-the-price-oracle) (`redlion-amm`) | `contracts/redlion-amm` | code `885` uploaded, no contract yet |
 | [Lending](#pools-lending-and-the-price-oracle) (`redlion-lend`) | `contracts/redlion-lend` | code `899` uploaded, no contract yet |
-| [Lending with shared collateral](docs/review-lend-v2.md) (`redlion-lend-v2`) | `contracts/redlion-lend-v2` | code `902` uploaded, no contract yet |
+| [Lending with shared collateral](docs/review-lend-v2.md) (`redlion-lend-v2`) | `contracts/redlion-lend-v2` | **live**: code `902`, pool `cosmos1y92d2eqhfdwddhph5dz3n9hv6fgrgn7crp2j838jjxyvvczsn5fsdfx88y` |
 | [Fee wrapper for USDC over IBC](docs/review-bridge.md) (`redlion-bridge`) | `contracts/redlion-bridge` | code `909`; contract `cosmos16e4s2mm…uw2sgw2fv8` (0.05% fee), tested with 0.1 USDC each way |
 | [Concentrated liquidity pools](docs/review-amm-v3.md) (`redlion-amm-v3`) | `contracts/redlion-amm-v3` | **live**: code `934` (0.3.0), contract `cosmos1et5u7eg…uex2s6x8j2e`; no reward coin allowed yet |
 | [Price oracle](scripts/oracle/README.md) for lending | `scripts/oracle` | running |
@@ -47,8 +47,10 @@ bash scripts/dev/mutation-check.sh
 
 ## Pools, lending and the price oracle
 
-**The code is uploaded to Cosmos Hub, but we have created no contract from it. Anyone can instantiate an uploaded
-code, so treat any contract running code 885, 886, 899 or 902 as not ours until its address is listed here.**
+**Anyone can instantiate an uploaded code, so treat any contract running code 885, 886, 899 or 902 as not ours
+unless its address is listed here:**
+
+- `redlion-lend-v2`, the lending pool with shared collateral: `cosmos1y92d2eqhfdwddhph5dz3n9hv6fgrgn7crp2j838jjxyvvczsn5fsdfx88y` (code `902`).
 
 - `redlion-amm`: constant product (x*y=k) pools with routes of several hops.
 - `redlion-lend`: one code, one market per pair of lent coin and collateral. First: ATOM or injUSDC against liATOM. Any

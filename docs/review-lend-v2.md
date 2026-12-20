@@ -1,8 +1,9 @@
 # Review request: lending with shared collateral (`redlion-lend-v2`)
 
-**Uploaded to Cosmos Hub as code `902`** (built from `26ab4a8`); we have created no contract from it, so treat any
-contract running this code as not ours until its address is listed in the README. Findings are still welcome, see
-[SECURITY.md](../SECURITY.md).
+**Live on Cosmos Hub**: code `902` (built from `26ab4a8`), pool
+`cosmos1y92d2eqhfdwddhph5dz3n9hv6fgrgn7crp2j838jjxyvvczsn5fsdfx88y`. Anyone can instantiate an
+uploaded code, so treat any other contract running it as not ours unless its address is listed in the README.
+Findings are welcome, see [SECURITY.md](../SECURITY.md).
 
 | | |
 |---|---|
