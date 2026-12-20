@@ -2,6 +2,7 @@
 use cosmwasm_schema::cw_serde;
 use cosmwasm_std::entry_point;
 use cosmwasm_std::{
+    DistributionQuery,
     coin, from_json, to_json_binary, BankMsg, Binary, Coin, CosmosMsg, Decimal, Deps, DepsMut, DistributionMsg, Env,
     MessageInfo,
     Order, Reply, Response, StakingMsg, StdError, StdResult, SubMsg, Timestamp, Uint128,
@@ -1194,6 +1195,41 @@ impl Pool {
     }
 }
 
+/// The answer of `DelegationTotalRewards`, with the amounts left as text.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct TotalRewards {
+    rewards: Vec<ValidatorReward>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ValidatorReward {
+    validator_address: String,
+    reward: Vec<RewardText>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RewardText {
+    denom: String,
+    amount: String,
+}
+
+/// The whole units of the bond coin that each validator owes, and their sum. Other coins are not even read.
+fn bond_rewards(rewards: &TotalRewards, bond_denom: &str) -> Result<(Vec<(String, Uint128)>, Uint128), ContractError> {
+    let mut by_validator = vec![];
+    let mut total = Uint128::zero();
+    for r in &rewards.rewards {
+        let mut floored = Uint128::zero();
+        for c in r.reward.iter().filter(|c| c.denom == bond_denom) {
+            let whole = c.amount.split('.').next().unwrap_or_default();
+            let part = whole.parse::<u128>().map_err(|_| StdError::generic_err("rewards overflow"))?;
+            floored = floored.checked_add(Uint128::new(part))?;
+        }
+        total = total.checked_add(floored)?;
+        by_validator.push((r.validator_address.clone(), floored));
+    }
+    Ok((by_validator, total))
+}
+
 /// pool_value = delegations + (rewards, withdrawn or not) - protocol fee on those rewards.
 /// The contract's bank balance is not part of it.
 fn compute_pool(deps: Deps, env: &Env, cfg: &Config) -> Result<Pool, ContractError> {
@@ -1207,21 +1243,12 @@ fn compute_pool(deps: Deps, env: &Env, cfg: &Config) -> Result<Pool, ContractErr
         .iter()
         .try_fold(Uint128::zero(), |acc, (_, a)| acc.checked_add(*a))?;
 
-    let rewards = deps
-        .querier
-        .query_delegation_total_rewards(env.contract.address.as_str())?;
-    let mut rewards_by_validator = vec![];
-    let mut unclaimed_rewards = Uint128::zero();
-    for r in &rewards.rewards {
-        let mut floored = Uint128::zero();
-        for c in r.reward.iter().filter(|c| c.denom == cfg.bond_denom) {
-            let part = Uint128::try_from(c.amount.to_uint_floor())
-                .map_err(|_| StdError::generic_err("rewards overflow"))?;
-            floored = floored.checked_add(part)?;
-        }
-        unclaimed_rewards = unclaimed_rewards.checked_add(floored)?;
-        rewards_by_validator.push((r.validator_address.clone(), floored));
-    }
+    // Not the typed query: it reads every coin of the rewards as a `Decimal256`. Anyone can put coins of any denom
+    // into a validator's rewards pool, and one amount too large for that type would fail the whole query.
+    let rewards: TotalRewards = deps.querier.query(
+        &DistributionQuery::DelegationTotalRewards { delegator_address: env.contract.address.to_string() }.into(),
+    )?;
+    let (rewards_by_validator, unclaimed_rewards) = bond_rewards(&rewards, &cfg.bond_denom)?;
 
     // The contract's bank balance is NEVER part of any price. What the pool owns is what is
     // delegated plus the rewards the chain owes it (read with a query, floored exactly as the chain pays
@@ -1528,5 +1555,23 @@ fn new_batch(id: u64) -> Batch {
         undelegations: 0,
         shortfall_noted_at: None,
         submitted_at: None,
+    }
+}
+
+#[cfg(test)]
+mod reward_reading {
+    use super::*;
+
+    #[test]
+    fn a_foreign_reward_too_large_for_a_decimal_is_not_read() {
+        // what the chain answers after somebody donated 10^68 units of an own coin to the validator
+        let json = format!(
+            r#"{{"rewards":[{{"validator_address":"val1","reward":[{{"denom":"factory/x/junk","amount":"1{}.000000000000000000"}},{{"denom":"uatom","amount":"1234.900000000000000000"}}]}},{{"validator_address":"val2","reward":[]}}],"total":[]}}"#,
+            "0".repeat(68)
+        );
+        let rewards: TotalRewards = cosmwasm_std::from_json(json.as_bytes()).unwrap();
+        let (by_validator, total) = bond_rewards(&rewards, "uatom").unwrap();
+        assert_eq!(total, Uint128::new(1234));
+        assert_eq!(by_validator, vec![("val1".to_string(), Uint128::new(1234)), ("val2".to_string(), Uint128::zero())]);
     }
 }
