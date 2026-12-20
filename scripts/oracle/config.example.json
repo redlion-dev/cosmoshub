@@ -6,5 +6,6 @@
   "listen": "127.0.0.1:9110",
   "cors_origin": "https://app.redlion.dev",
   "interval": 5,
-  "markets": []
+  "markets": [],
+  "pools": []
 }

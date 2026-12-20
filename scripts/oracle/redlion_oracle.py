@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""redlion-oracle: signs the ATOM price for redlion-lend markets.
+"""redlion-oracle: signs prices for redlion-lend markets (v1) and for the redlion-lend-v2 pool.
 
 One instance, one secp256k1 key. It never sends transactions: whoever needs a price (the interface, the
 liquidation bot) asks two or three instances over HTTP and puts their signatures into its own transaction.
 
-  redlion_oracle.py keygen KEY.pem        make a key, print its public key
-  redlion_oracle.py pubkey KEY.pem        print the public key
-  redlion_oracle.py run CONFIG.json       serve
+  redlion_oracle.py keygen KEY.pem                   make a key, print its public key
+  redlion_oracle.py pubkey KEY.pem                   print the public key
+  redlion_oracle.py run CONFIG.json                  serve
+  redlion_oracle.py collect POOL URL [URL ...]       ask instances for the prices of a v2 pool and print the
+                                                     `prices` list for a transaction
 
 HTTP:
-  /v1/price[?market=ADDR]  signed prices; 503 with the reason when the instance refuses to sign
+  /v1/price[?market=ADDR]  signed prices of a v1 market; 503 with the reason when the instance refuses to sign
+  /v2/prices[?pool=ADDR]   signed prices of the coins of a v2 pool, one signature per coin
   /v1/sources              what the last price was made of
   /status                  "ok ..." (200) or "crit ..." (503) for monitoring
 
@@ -248,12 +251,14 @@ def stable(quotes, instrument, sources, now):
     return median(kept), notes + [f"outlier-{coin}-{s}" for s, v in named.items() if v not in kept]
 
 
-def compute(quotes, controls, now):
+def compute(quotes, controls, now, enforce_peg=True):
     """quotes, controls: {source: {instrument: (mid, time)}}. Returns the price of 1 ATOM in USDC and how it
-    was made, or raises Refuse."""
+    was made, or raises Refuse. A v1 market is priced in USDC, so it needs USDC at its peg (`enforce_peg`); the v2
+    pool signs the real USD price of each coin, depegged or not, and leaves it to the contract to stop new risk."""
     usdt, usdt_dropped = stable(quotes, "USDT/USD", ("kraken", "coinbase-usdt", "bitstamp-usdt"), now)
     usdc, usdc_dropped = stable(quotes, "USDC/USD", ("kraken", "bitstamp-usdc", "gemini-usdc"), now)
-    if gap(usdc, Decimal(1)) > MAX_USDC_DEPEG:
+    off_peg = gap(usdc, Decimal(1)) > MAX_USDC_DEPEG
+    if off_peg and enforce_peg:
         raise Refuse("USDC is off its peg")
 
     rates = {"USD": Decimal(1), "USDT": usdt, "USDC": usdc}
@@ -279,6 +284,8 @@ def compute(quotes, controls, now):
     warnings = sorted(f"no-{s}" for s in EXCHANGES if s not in votes)
     warnings += sorted(f"outlier-{s}" for s in votes if s not in kept)
     warnings += usdt_dropped + usdc_dropped
+    if off_peg:
+        warnings.append("usdc-off-peg")
     checked, agreed = {}, []
     for source, instrument, mine in (("coingecko", "ATOM/USD", in_usd), ("osmosis", "ATOM/USDC", price)):
         value = fresh(controls, source, instrument, now, CONTROL_MAX_AGE)
@@ -300,12 +307,17 @@ def compute(quotes, controls, now):
         if len(kept) < MIN_UNCHECKED:
             raise Refuse(f"no control price and only {len(kept)} exchanges agree")
     return price, {"price_usdc": price, "price_usd": in_usd, "usdt_usd": usdt, "usdc_usd": usdc,
-                   "exchanges": votes, "used": sorted(kept), "controls": checked, "warnings": warnings}
+                   "exchanges": votes, "used": sorted(kept), "controls": checked, "warnings": warnings, "off_peg": off_peg}
 
 
 def chain_price(price, debt_decimals):
     """Debt coin units per uatom, times 1e18: what the contract takes."""
     return int(price.scaleb(18 + debt_decimals - 6).to_integral_value(ROUND_FLOOR))
+
+
+def usd_price_units(usd, decimals):
+    """What redlion-lend-v2 takes: millionths of a dollar per base unit of a coin of `decimals`, times 1e18."""
+    return int(Decimal(usd).scaleb(24 - decimals).to_integral_value(ROUND_FLOOR))
 
 
 # ---------------------------------------------------------------- signing
@@ -338,8 +350,17 @@ def message(chain_id, market, price, when):
     return f"redlion-oracle/v1|{chain_id}|{market}|{price}|{when}"
 
 
+def message_v2(chain_id, pool, denom, price, when):
+    """What redlion-lend-v2 checks (contracts/redlion-lend-v2/src/oracle.rs): the coin is part of it."""
+    return f"redlion-oracle/v2|{chain_id}|{pool}|{denom}|{price}|{when}"
+
+
 def sign(key, chain_id, market, price, when):
-    der = key.sign(message(chain_id, market, price, when).encode(), ec.ECDSA(hashes.SHA256()))
+    return sign_text(key, message(chain_id, market, price, when))
+
+
+def sign_text(key, text):
+    der = key.sign(text.encode(), ec.ECDSA(hashes.SHA256()))
     r, s = decode_dss_signature(der)
     s = min(s, ORDER - s)
     return base64.b64encode(r.to_bytes(32, "big") + s.to_bytes(32, "big")).decode()
@@ -355,7 +376,24 @@ def load_config(path):
     for m in cfg.get("markets", []):
         if "|" in m["address"] or not 0 <= int(m["debt_decimals"]) <= 18:
             raise SystemExit(f"config: bad market {m}")
+    for p in cfg.get("pools", []):
+        if not isinstance(p.get("address"), str) or not p["address"] or "|" in p["address"]:
+            raise SystemExit(f"config: bad pool {p}")
+        denoms = [c.get("denom") for c in p.get("coins", [])]
+        if not denoms or len(set(denoms)) != len(denoms):
+            raise SystemExit(f"config: a pool lists its coins once each: {p['address']}")
+        for c in p["coins"]:
+            if not isinstance(c.get("denom"), str) or not c["denom"] or "|" in c["denom"]:
+                raise SystemExit(f"config: bad coin {c}")
+            if c.get("kind") not in COIN_KINDS:
+                raise SystemExit(f"config: coin {c['denom']}: kind is one of {', '.join(COIN_KINDS)}")
+            if not isinstance(c.get("decimals"), int) or not 0 <= c["decimals"] <= 18:
+                raise SystemExit(f"config: coin {c['denom']}: decimals 0..18")
     return cfg
+
+
+# what a coin of a v2 pool is priced as: "atom" the ATOM price, "usdc" the USDC/USD rate (a USDC bridged in)
+COIN_KINDS = ("atom", "usdc")
 
 
 class Oracle:
@@ -367,7 +405,7 @@ class Oracle:
         self.controls_at = float("-inf")
         self.pool = ThreadPoolExecutor(max_workers=len(SOURCES) + len(CONTROLS))
         self.lock = threading.Lock()
-        self.state = {"time": 0, "refused": "starting", "signed": {}, "info": {}}
+        self.state = {"time": 0, "refused": "starting", "refused_v1": None, "signed": {}, "signed2": {}, "info": {}}
 
     def collect(self, table, store):
         started = []
@@ -401,20 +439,35 @@ class Oracle:
     def publish(self, now):
         when = int(now)
         try:
-            price, info = compute(self.quotes, self.controls, now)
+            price, info = compute(self.quotes, self.controls, now, enforce_peg=False)
         except Exception as e:  # whatever goes wrong, say so instead of going quiet
             if not isinstance(e, Refuse):
                 e = f"error {type(e).__name__}"
-            state = {"time": when, "refused": str(e), "signed": {}, "info": {}}
+            state = {"time": when, "refused": str(e), "refused_v1": None, "signed": {}, "signed2": {}, "info": {}}
         else:
+            chain_id, signer = self.cfg["chain_id"], int(self.cfg["signer"])
+            # a v1 market is priced in USDC: not while USDC is off its peg
+            refused_v1 = "USDC is off its peg" if info["off_peg"] else None
             signed = {}
-            for m in self.cfg.get("markets", []):
+            for m in self.cfg.get("markets", []) if not refused_v1 else []:
                 value = chain_price(price, int(m["debt_decimals"]))
                 signed[m["address"]] = {
-                    "signer": int(self.cfg["signer"]), "price": str(value), "time": when,
-                    "signature": sign(self.key, self.cfg["chain_id"], m["address"], value, when),
+                    "signer": signer, "price": str(value), "time": when,
+                    "signature": sign(self.key, chain_id, m["address"], value, when),
                 }
-            state = {"time": when, "refused": None, "signed": signed, "info": info}
+            # the v2 pool: the real USD price of every coin, one signature each
+            signed2 = {}
+            for p in self.cfg.get("pools", []):
+                rows = []
+                for c in p["coins"]:
+                    usd = info["price_usd"] if c["kind"] == "atom" else info["usdc_usd"]
+                    value = usd_price_units(usd, c["decimals"])
+                    rows.append({
+                        "denom": c["denom"], "signer": signer, "price": str(value), "time": when,
+                        "signature": sign_text(self.key, message_v2(chain_id, p["address"], c["denom"], value, when)),
+                    })
+                signed2[p["address"]] = rows
+            state = {"time": when, "refused": None, "refused_v1": refused_v1, "signed": signed, "signed2": signed2, "info": info}
         with self.lock:
             changed = state["refused"] != self.state["refused"]
             self.state = state
@@ -445,6 +498,8 @@ class Oracle:
         if path == "/status":
             if reason:
                 return 503, "text/plain", f"crit {reason}"
+            if state.get("refused_v1") and self.cfg.get("markets"):
+                return 503, "text/plain", f"crit {state['refused_v1']} (v1 markets)"
             info = state["info"]
             warn = " warn=" + ",".join(info["warnings"]) if info["warnings"] else ""
             return 200, "text/plain", f"ok price={info['price_usdc']:.4f} n={len(info['used'])}{warn}"
@@ -452,6 +507,7 @@ class Oracle:
             body = {"time": state["time"], "refused": reason, **state["info"], "errors": self.errors.copy()}
             return 200, "application/json", json.dumps(body, default=str)
         if path == "/v1/price":
+            reason = reason or state.get("refused_v1")
             if reason:
                 return 503, "application/json", json.dumps({"error": reason})
             market = urllib.parse.parse_qs(query).get("market", [None])[0]
@@ -462,6 +518,19 @@ class Oracle:
                 signed = {market: signed[market]}
             return 200, "application/json", json.dumps({
                 "chain_id": self.cfg["chain_id"], "price_usdc": str(state["info"]["price_usdc"]), "markets": signed})
+        if path == "/v2/prices":
+            if reason:
+                return 503, "application/json", json.dumps({"error": reason})
+            query = urllib.parse.parse_qs(query)
+            pool = query.get("pool", [None])[0]
+            pools = state["signed2"]
+            if pool is not None and pool not in pools:
+                return 404, "application/json", json.dumps({"error": "unknown pool"})
+            wanted = set(query.get("denom", []))
+            body = {"chain_id": self.cfg["chain_id"], "pools": {
+                a: [r for r in rows if not wanted or r["denom"] in wanted]
+                for a, rows in pools.items() if pool is None or a == pool}}
+            return 200, "application/json", json.dumps(body)
         return 404, "text/plain", "not found"
 
     def loop(self):
@@ -502,16 +571,43 @@ def serve(oracle):
     ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
 
 
+def assemble(pool, answers):
+    """The `prices` list of a v2 transaction from the answers of several instances (each the decoded
+    /v2/prices?pool=... answer): per coin, every signature. Which signatures the contract takes is its business:
+    it needs the threshold and drops what is stale or does not verify."""
+    by_coin = {}
+    for a in answers:
+        for row in a["pools"].get(pool, []):
+            by_coin.setdefault(row["denom"], []).append(
+                {"signer": row["signer"], "price": row["price"], "time": row["time"], "signature": row["signature"]})
+    return [{"denom": d, "signatures": sorted(sigs, key=lambda x: x["signer"])} for d, sigs in by_coin.items()]
+
+
+def collect(pool, urls):
+    answers = []
+    for url in urls:
+        try:
+            query = urllib.parse.urlencode({"pool": pool})
+            answers.append(fetch(url.rstrip("/") + "/v2/prices?" + query, lambda data, now: data))
+        except Exception as e:  # an instance that is down is the reason for asking several
+            print(f"{url}: {type(e).__name__}: {e}", file=sys.stderr)
+    if not answers:
+        raise SystemExit("no instance answered")
+    return assemble(pool, answers)
+
+
 def main(argv):
     if len(argv) == 3 and argv[1] == "keygen":
         print(public_key(keygen(argv[2])))
     elif len(argv) == 3 and argv[1] == "pubkey":
         print(public_key(load_key(argv[2])))
+    elif len(argv) >= 4 and argv[1] == "collect":
+        print(json.dumps(collect(argv[2], argv[3:])))
     elif len(argv) == 3 and argv[1] == "run":
         cfg = load_config(argv[2])
         key = load_key(cfg["key"])
-        print(f"signer {cfg['signer']}, public key {public_key(key)}, {len(cfg.get('markets', []))} markets",
-              flush=True)
+        print(f"signer {cfg['signer']}, public key {public_key(key)}, {len(cfg.get('markets', []))} markets, "
+              f"{len(cfg.get('pools', []))} pools", flush=True)
         serve(Oracle(cfg, key))
     else:
         raise SystemExit(__doc__)

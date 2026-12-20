@@ -370,5 +370,141 @@ class Signing(unittest.TestCase):
             gc.enable()
 
 
+POOL = "cosmos1pool"
+INJ_USDC = "ibc/E107DB3E8AABB49C87CB737A1ABBFDBA9803ECAE05E295D8D7A0B1A7FE83706C"
+COINS = [{"denom": "uatom", "kind": "atom", "decimals": 6}, {"denom": INJ_USDC, "kind": "usdc", "decimals": 6}]
+
+
+class PoolV2(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.key = o.keygen(os.path.join(self.dir.name, "key.pem"))
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def verify(self, signature, text):
+        raw = base64.b64decode(signature)
+        der = encode_dss_signature(int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big"))
+        self.key.public_key().verify(der, text.encode(), ec.ECDSA(hashes.SHA256()))
+
+    def service(self, markets=True, **extra):
+        cfg = {"chain_id": "cosmoshub-4", "signer": 1, "pools": [{"address": POOL, "coins": COINS}],
+               "markets": [{"address": MARKET, "debt_decimals": 6}] if markets else [], **extra}
+        return o.Oracle(cfg, self.key)
+
+    def test_units(self):
+        # millionths of a dollar per base unit, times 1e18: a coin of 6 decimals at $1.01 is 1.01e18
+        self.assertEqual(o.usd_price_units(D("1.0101"), 6), 1_010_100_000_000_000_000)
+        self.assertEqual(o.usd_price_units(D("1"), 6), 10 ** 18)
+        self.assertEqual(o.usd_price_units(D("1"), 18), 10 ** 6)
+        self.assertEqual(o.usd_price_units(D("2000"), 8), 2000 * 10 ** 16)
+        self.assertEqual(o.usd_price_units(D("0.99991"), 6), 999_910_000_000_000_000)
+
+    def test_the_message_is_the_contracts(self):
+        self.assertEqual(o.message_v2("cosmoshub-4", "cosmos1pool", "uatom", 5, 7), "redlion-oracle/v2|cosmoshub-4|cosmos1pool|uatom|5|7")
+
+    def test_every_coin_signed_for_this_pool(self):
+        service = self.service()
+        service.quotes, service.controls = good()
+        service.publish(NOW)
+        status, _, body = service.answer("/v2/prices", "pool=" + POOL, NOW + 3)
+        self.assertEqual(status, 200)
+        rows = json.loads(body)["pools"][POOL]
+        self.assertEqual([r["denom"] for r in rows], ["uatom", INJ_USDC])
+        by = {r["denom"]: r for r in rows}
+        self.assertEqual(int(by["uatom"]["price"]), o.usd_price_units(D("1.0100"), 6))
+        self.assertEqual(int(by[INJ_USDC]["price"]), o.usd_price_units(D("0.9999"), 6))
+        for r in rows:
+            self.assertEqual((r["signer"], r["time"]), (1, int(NOW)))
+            self.verify(r["signature"], o.message_v2("cosmoshub-4", POOL, r["denom"], r["price"], r["time"]))
+            # good for nothing else: another pool, another coin, another chain
+            for text in (o.message_v2("cosmoshub-4", "cosmos1other", r["denom"], r["price"], r["time"]),
+                         o.message_v2("cosmoshub-4", POOL, "uosmo", r["price"], r["time"]),
+                         o.message_v2("other-1", POOL, r["denom"], r["price"], r["time"])):
+                with self.assertRaises(InvalidSignature):
+                    self.verify(r["signature"], text)
+        # a v1 signature does not pass as a v2 one
+        v1 = o.sign(self.key, "cosmoshub-4", POOL, int(by["uatom"]["price"]), int(NOW))
+        with self.assertRaises(InvalidSignature):
+            self.verify(v1, o.message_v2("cosmoshub-4", POOL, "uatom", by["uatom"]["price"], int(NOW)))
+
+    def test_questions(self):
+        service = self.service()
+        self.assertEqual(service.answer("/v2/prices", "", NOW)[0], 503)  # nothing signed yet
+        service.quotes, service.controls = good()
+        service.publish(NOW)
+        self.assertEqual(service.answer("/v2/prices", "pool=cosmos1other", NOW)[0], 404)
+        only = json.loads(service.answer("/v2/prices", "pool=" + POOL + "&denom=uatom", NOW)[2])["pools"][POOL]
+        self.assertEqual([r["denom"] for r in only], ["uatom"])
+        every = json.loads(service.answer("/v2/prices", "", NOW)[2])["pools"]
+        self.assertEqual(list(every), [POOL])
+        # nothing old is handed out, nothing after a refusal
+        self.assertEqual(service.answer("/v2/prices", "", NOW + 16)[0], 503)
+        service.quotes = {}
+        service.publish(NOW + 20)
+        self.assertEqual(service.answer("/v2/prices", "", NOW + 20)[0], 503)
+
+    def test_a_depegged_usdc_is_signed_as_it_is(self):
+        service = self.service()
+        service.quotes, service.controls = good(usdc="0.9500")
+        service.publish(NOW)
+        rows = {r["denom"]: r for r in json.loads(service.answer("/v2/prices", "", NOW)[2])["pools"][POOL]}
+        # the contract stops new loans outside its band; the oracle tells the truth and stays quiet about nothing
+        self.assertEqual(int(rows[INJ_USDC]["price"]), o.usd_price_units(D("0.9500"), 6))
+        self.assertEqual(int(rows["uatom"]["price"]), o.usd_price_units(D("1.0100"), 6))
+        # a v1 market is priced in USDC: it is not signed, and monitoring of a service with v1 markets sees it
+        self.assertEqual(service.answer("/v1/price", "", NOW)[0], 503)
+        self.assertEqual(service.answer("/status", "", NOW)[0], 503)
+        self.assertIn("off its peg", service.answer("/status", "", NOW)[2])
+        # a service with only a v2 pool is healthy, with the warning
+        v2 = self.service(markets=False)
+        v2.quotes, v2.controls = good(usdc="0.9500")
+        v2.publish(NOW)
+        status, _, text = v2.answer("/status", "", NOW)
+        self.assertEqual(status, 200)
+        self.assertIn("usdc-off-peg", text)
+
+    def test_usdc_that_the_sources_do_not_agree_on_is_not_signed(self):
+        service = self.service()
+        q, c = good()
+        q["kraken"]["USDC/USD"] = (D("0.97"), NOW)
+        del q["gemini-usdc"]
+        service.quotes, service.controls = q, c
+        service.publish(NOW)
+        self.assertEqual(service.answer("/v2/prices", "", NOW)[0], 503)
+
+    def test_config(self):
+        def load(pools):
+            path = os.path.join(self.dir.name, "c.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"chain_id": "cosmoshub-4", "signer": 0, "pools": pools}, f)
+            return o.load_config(path)
+        self.assertEqual(len(load([{"address": POOL, "coins": COINS}])["pools"]), 1)
+        for bad in ([{"address": "a|b", "coins": COINS}], [{"address": POOL, "coins": []}],
+                    [{"address": POOL, "coins": [COINS[0], COINS[0]]}],
+                    [{"address": POOL, "coins": [{"denom": "x", "kind": "oracle", "decimals": 6}]}],
+                    [{"address": POOL, "coins": [{"denom": "x|y", "kind": "atom", "decimals": 6}]}],
+                    [{"address": POOL, "coins": [{"denom": "x", "kind": "atom", "decimals": 19}]}],
+                    [{"address": POOL, "coins": [{"denom": "x", "kind": "atom"}]}]):
+            with self.assertRaises(SystemExit):
+                load(bad)
+
+    def test_collect_puts_the_signatures_of_every_instance_under_the_coin(self):
+        answers = []
+        for signer in (2, 0):
+            service = self.service()
+            service.cfg["signer"] = signer
+            service.quotes, service.controls = good()
+            service.publish(NOW)
+            answers.append(json.loads(service.answer("/v2/prices", "pool=" + POOL, NOW)[2]))
+        got = o.assemble(POOL, answers)
+        self.assertEqual([g["denom"] for g in got], ["uatom", INJ_USDC])
+        self.assertEqual([x["signer"] for x in got[0]["signatures"]], [0, 2])
+        self.assertEqual(set(got[0]["signatures"][0]), {"signer", "price", "time", "signature"})
+        self.assertEqual(o.assemble(POOL, [answers[0]])[0]["signatures"][0]["signer"], 2)
+        self.assertEqual(o.assemble("cosmos1other", answers), [])
+
+
 if __name__ == "__main__":
     unittest.main()
