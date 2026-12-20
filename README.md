@@ -5,8 +5,8 @@ CosmWasm contracts and services that Red Lion builds for Cosmos Hub. This reposi
 | Part | Where | State |
 |---|---|---|
 | [liATOM](#liatom): liquid staking | `contracts/liatom-hub` | **live**, limited launch |
-| [Pools](#pools-lending-and-the-price-oracle) (`redlion-amm`) | `contracts/redlion-amm` | code `885` uploaded, no contract yet |
-| [Lending](#pools-lending-and-the-price-oracle) (`redlion-lend`) | `contracts/redlion-lend` | code `899` uploaded, no contract yet |
+| [Pools](#pools-lending-and-the-price-oracle) (`redlion-amm`) | `contracts/redlion-amm` | code `885`; replaced by `redlion-amm-v3`, no longer used |
+| [Lending](#pools-lending-and-the-price-oracle) (`redlion-lend`) | `contracts/redlion-lend` | code `899`; closed to new business, replaced by `redlion-lend-v2` |
 | [Lending with shared collateral](docs/review-lend-v2.md) (`redlion-lend-v2`) | `contracts/redlion-lend-v2` | **live**: code `902`, pool `cosmos1y92d2eqhfdwddhph5dz3n9hv6fgrgn7crp2j838jjxyvvczsn5fsdfx88y` |
 | [Fee wrapper for USDC over IBC](docs/review-bridge.md) (`redlion-bridge`) | `contracts/redlion-bridge` | code `909`; contract `cosmos16e4s2mm…uw2sgw2fv8` (0.05% fee), tested with 0.1 USDC each way |
 | [Concentrated liquidity pools](docs/review-amm-v3.md) (`redlion-amm-v3`) | `contracts/redlion-amm-v3` | **live**: code `934` (0.3.0), contract `cosmos1et5u7eg…uex2s6x8j2e`; no reward coin allowed yet |
@@ -50,6 +50,8 @@ bash scripts/dev/mutation-check.sh
 **Anyone can instantiate an uploaded code, so treat any contract running code 885, 886, 899 or 902 as not ours
 unless its address is listed here:**
 
+- `redlion-amm`, no longer used: `cosmos18r97zyenuxa4jh4yzmh2dgsv2gzprzawfhwzyl6e54fg9k3pym5skkyx8y` (code `885`).
+- `redlion-lend`, the ATOM market against liATOM, closed to new business: `cosmos1dqflhg90v0vlp0ndlwg4p7evqtp2rfv9t9gvda0m5765y4j97sqsvr320a` (code `899`).
 - `redlion-lend-v2`, the lending pool with shared collateral: `cosmos1y92d2eqhfdwddhph5dz3n9hv6fgrgn7crp2j838jjxyvvczsn5fsdfx88y` (code `902`).
 
 - `redlion-amm`: constant product (x*y=k) pools with routes of several hops.

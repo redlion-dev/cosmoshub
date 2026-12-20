@@ -29,8 +29,8 @@ numeric trace that reproduces it. A report that says "nothing found" is also wel
 ## Scope
 
 In scope: the `liatom-hub` contract (`contracts/liatom-hub`), the keeper bot (`scripts/keeper`) and the web
-interface (`web`); also, though not deployed yet, `redlion-amm`, `redlion-lend` (`contracts/`) and the price oracle
-(`scripts/oracle`).
+interface (`web`); also `redlion-amm`, `redlion-amm-v3`, `redlion-lend`, `redlion-lend-v2`, `redlion-bridge`
+(`contracts/`) and the price oracle (`scripts/oracle`).
 
 Out of scope: social engineering, denial of service against infrastructure, issues in third-party software
 (Cosmos Hub, CosmWasm, wallets) unless this project's use of it is at fault, and anything that needs a compromised

@@ -1,7 +1,9 @@
 # Review request: pools, lending and the price oracle
 
-Codes 885 (pools) and 899 (lending, reviewed at 74d38db) are uploaded to Cosmos Hub; we have created no contract from
-them. Code 886 is an earlier lending build, replaced by 899.
+Codes 885 (pools) and 899 (lending, reviewed at 74d38db) are on Cosmos Hub. Our contracts from them are the pools
+`cosmos18r97zyenuxa4jh4yzmh2dgsv2gzprzawfhwzyl6e54fg9k3pym5skkyx8y`, no longer used, and the ATOM
+market `cosmos1dqflhg90v0vlp0ndlwg4p7evqtp2rfv9t9gvda0m5765y4j97sqsvr320a`, closed to new business.
+Code 886 is an earlier lending build, replaced by 899.
 
 ## What changed since commit `33e4f36`: any coin as collateral
 
