@@ -64,7 +64,53 @@ pub enum ExecuteMsg {
         receiver: Option<String>,
     },
 
+    /// Attach exactly one coin: a limit order selling it over the grid step that starts at `lower_tick`. A sell
+    /// of coin0 goes above the price, a sell of coin1 below it.
+    PlaceOrder {
+        pool_id: u64,
+        lower_tick: i32,
+    },
+    /// Returns what an order that is not filled holds now, with its fees.
+    CancelOrder {
+        order_id: u64,
+    },
+    /// Pays filled orders to their owners.
+    ClaimOrders {
+        order_ids: Vec<u64>,
+    },
+
+    /// Attach exactly one allowed coin: it is paid out evenly over `duration_secs` to the liquidity of the
+    /// pool that is active at the price. It cannot be taken back.
+    AddIncentive {
+        pool_id: u64,
+        duration_secs: u64,
+    },
+    /// After a program ended: what it emitted while no liquidity was active goes back to its funder.
+    ReclaimIncentive {
+        pool_id: u64,
+        program_id: u64,
+    },
+
+    /// Sends the sender's rewards that positions and orders have set aside: all of them, or those in
+    /// `denoms`. Withdrawing, collecting, cancelling and claiming only set rewards aside, so that a reward
+    /// coin the bank refuses to move cannot hold back anything else.
+    ClaimRewards {
+        denoms: Option<Vec<String>>,
+    },
+
     // --- admin ---
+    /// Allows reward programs in a coin, with the smallest amount of one.
+    SetRewardDenom {
+        denom: String,
+        min_amount: Uint128,
+    },
+    RemoveRewardDenom {
+        denom: String,
+    },
+    UpdateOrderConfig {
+        min_order: Option<Coin>,
+        auto_claim: Option<bool>,
+    },
     UpdateConfig {
         treasury: Option<String>,
         public_creation: Option<bool>,
@@ -132,6 +178,39 @@ pub enum QueryMsg {
         denom: String,
         amount: Uint128,
     },
+    #[returns(crate::state::OrderConfig)]
+    OrderConfig {},
+    #[returns(OrderResponse)]
+    Order { order_id: u64 },
+    #[returns(Vec<OrderResponse>)]
+    Orders {
+        owner: String,
+        start_after: Option<u64>,
+        limit: Option<u32>,
+    },
+    /// What `PlaceOrder` with this coin would take and what it buys when filled, without fees. Fails where the
+    /// message would.
+    #[returns(SimulateOrderResponse)]
+    SimulateOrder {
+        pool_id: u64,
+        lower_tick: i32,
+        denom: String,
+        amount: Uint128,
+    },
+    /// Running reward programs of a pool and ended ones with something left for their funder (paged by
+    /// `ended_after`). A program that ended with nothing idle has nothing left to act on and is in neither
+    /// list.
+    #[returns(IncentivesResponse)]
+    Incentives {
+        pool_id: u64,
+        ended_after: Option<u64>,
+        limit: Option<u32>,
+    },
+    #[returns(Vec<RewardDenomResponse>)]
+    RewardDenoms {},
+    /// Rewards set aside for `owner` and not yet sent.
+    #[returns(Vec<Coin>)]
+    RewardBalance { owner: String },
     /// Cumulative prices up to the current block.
     #[returns(crate::state::Oracle)]
     Observe { pool_id: u64 },
@@ -174,6 +253,58 @@ pub struct PositionResponse {
     /// Fees not yet paid out, counted up to now.
     pub fees0: Uint128,
     pub fees1: Uint128,
+    /// Rewards earned and not yet set aside, counted up to now.
+    pub rewards: Vec<Coin>,
+}
+
+#[cw_serde]
+pub struct OrderResponse {
+    pub order_id: u64,
+    pub pool_id: u64,
+    pub owner: cosmwasm_std::Addr,
+    pub lower_tick: i32,
+    pub upper_tick: i32,
+    /// The coin the order sells, how much of it, and what that buys when filled (without fees).
+    pub sell: String,
+    pub amount: Uint128,
+    pub receive: Uint128,
+    pub filled: bool,
+    /// What cancelling (or claiming, once filled) would pay now, without the fees.
+    pub amount0: Uint128,
+    pub amount1: Uint128,
+    pub fees0: Uint128,
+    pub fees1: Uint128,
+    pub rewards: Vec<Coin>,
+}
+
+#[cw_serde]
+pub struct IncentivesResponse {
+    pub running: Vec<ProgramResponse>,
+    pub ended: Vec<ProgramResponse>,
+}
+
+#[cw_serde]
+pub struct ProgramResponse {
+    pub program_id: u64,
+    pub funder: cosmwasm_std::Addr,
+    /// The whole amount the program was given.
+    pub reward: Coin,
+    pub start: u64,
+    pub end: u64,
+    /// Emitted so far while no liquidity was active.
+    pub idle: Uint128,
+}
+
+#[cw_serde]
+pub struct RewardDenomResponse {
+    pub denom: String,
+    pub min_amount: Uint128,
+}
+
+#[cw_serde]
+pub struct SimulateOrderResponse {
+    pub amount: Uint128,
+    pub receive: Uint128,
 }
 
 #[cw_serde]

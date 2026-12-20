@@ -1,6 +1,8 @@
 //! Swaps: a walk over the ticks of a pool, then over the pools of a route. Planning only reads, so that
 //! `Simulate` and `Swap` cannot differ.
 
+use std::collections::BTreeMap;
+
 use cosmwasm_std::{
     coin, Coin, Deps, DepsMut, Env, MessageInfo, Order, Response, Uint128, Uint256, Uint512,
 };
@@ -9,8 +11,11 @@ use cw_storage_plus::Bound;
 use crate::contract::{load_pool, not_paused, send};
 use crate::error::ContractError;
 use crate::math::{self, MathError, BPS};
+use crate::orders;
+use crate::rewards;
 use crate::state::{
-    Oracle, Pool, Tick, CONFIG, MAX_CROSSINGS, MAX_HOPS, ORACLES, POOLS, PRICE_SCALE, TICKS,
+    Lot, Oracle, Pool, Tick, CONFIG, LOTS, MAX_CROSSINGS, MAX_HOPS, ORACLES, POOLS, PRICE_SCALE,
+    TICKS,
 };
 
 /// What a swap through one pool would do.
@@ -18,8 +23,11 @@ struct Hop {
     pool_id: u64,
     before: Pool,
     after: Pool,
-    /// Ticks the price passes, with their fee records turned over.
-    crossed: Vec<(i32, Tick)>,
+    /// Tick records to write: those the price passes, with their fee records turned over, and the near ends
+    /// of filled orders.
+    ticks: BTreeMap<i32, Tick>,
+    /// Lots of limit orders the swap filled.
+    filled: Vec<(u64, Lot)>,
     out: Uint128,
     /// In the coin paid in, including the protocol part.
     fee: Coin,
@@ -42,6 +50,8 @@ fn add_net(liquidity: Uint128, net: i128, upwards: bool) -> Result<Uint128, Cont
 }
 
 /// Swaps exactly `amount` in one pool. `crossings` is what the whole route may still cross.
+// kept out of the caller: the Hub refuses a wasm function with more than 100 locals
+#[inline(never)]
 fn plan_pool(
     deps: Deps,
     pool_id: u64,
@@ -63,7 +73,10 @@ fn plan_pool(
     };
 
     let mut pool = before.clone();
-    let mut crossed = vec![];
+    let mut dirty = BTreeMap::new();
+    let mut filled = vec![];
+    // what filled orders take out of the pool: they bought the coin this swap pays in
+    let mut bought = Uint128::zero();
     let (min, max, order) = if down {
         (None, Some(Bound::inclusive(pool.tick)), Order::Descending)
     } else {
@@ -107,9 +120,18 @@ fn plan_pool(
                 .ok_or(ContractError::TooManyTicks { max: MAX_CROSSINGS })?;
             record.fee_outside0 = pool.fee_growth0.wrapping_sub(record.fee_outside0);
             record.fee_outside1 = pool.fee_growth1.wrapping_sub(record.fee_outside1);
+            rewards::cross(&pool, &mut record);
             pool.liquidity = add_net(pool.liquidity, record.liquidity_net.i128(), !down)?;
             pool.tick = if down { tick - 1 } else { tick };
-            crossed.push((tick, record));
+            // orders that end here are done: their liquidity leaves the pool and cannot trade back
+            let lot = if down { record.sell1 } else { record.sell0 };
+            if let Some(lot_id) = lot {
+                let (lot, amount) =
+                    orders::fill(deps, &pool, lot_id, tick, &mut record, &mut dirty)?;
+                bought = bought.checked_add(amount)?;
+                filled.push((lot_id, lot));
+            }
+            dirty.insert(tick, record);
         } else if step.price != start {
             // stopped between two ticks
             pool.tick = math::tick_at_sqrt_price(step.price)?;
@@ -121,12 +143,12 @@ fn plan_pool(
 
     let paid = amount.checked_sub(protocol)?;
     if down {
-        pool.balance0 = pool.balance0.checked_add(paid)?;
+        pool.balance0 = pool.balance0.checked_add(paid)?.checked_sub(bought)?;
         pool.balance1 = pool.balance1.checked_sub(out)?;
         pool.volume0 = pool.volume0.saturating_add(amount);
         pool.fees0 = pool.fees0.saturating_add(fees);
     } else {
-        pool.balance1 = pool.balance1.checked_add(paid)?;
+        pool.balance1 = pool.balance1.checked_add(paid)?.checked_sub(bought)?;
         pool.balance0 = pool.balance0.checked_sub(out)?;
         pool.volume1 = pool.volume1.saturating_add(amount);
         pool.fees1 = pool.fees1.saturating_add(fees);
@@ -135,7 +157,8 @@ fn plan_pool(
         pool_id,
         before,
         after: pool,
-        crossed,
+        ticks: dirty,
+        filled,
         out,
         fee: coin(fees.u128(), denom_in),
         protocol: coin(protocol.u128(), denom_in),
@@ -208,6 +231,16 @@ pub(crate) fn swap(
     if receiver == env.contract.address {
         return Err(ContractError::BadReceiver {});
     }
+    // the rewards up to now belong to the liquidity that was active until this swap
+    if route.len() <= MAX_HOPS {
+        for &pool_id in &route {
+            let mut pool = load_pool(deps.as_ref(), pool_id)?;
+            if !pool.rewards.is_empty() {
+                rewards::sync(deps.storage, &env, pool_id, &mut pool)?;
+                POOLS.save(deps.storage, pool_id, &pool)?;
+            }
+        }
+    }
     let (out, hops) = plan_route(deps.as_ref(), &route, input.clone())?;
     if out.amount < min_out {
         return Err(ContractError::Slippage {
@@ -221,8 +254,16 @@ pub(crate) fn swap(
         // the price the pool had since the last change goes into the accumulators first
         let oracle = observe(ORACLES.load(deps.storage, hop.pool_id)?, &hop.before, &env)?;
         ORACLES.save(deps.storage, hop.pool_id, &oracle)?;
-        for (tick, record) in &hop.crossed {
-            TICKS.save(deps.storage, (hop.pool_id, *tick), record)?;
+        for (tick, record) in &hop.ticks {
+            if record.liquidity_gross.is_zero() {
+                TICKS.remove(deps.storage, (hop.pool_id, *tick));
+            } else {
+                TICKS.save(deps.storage, (hop.pool_id, *tick), record)?;
+            }
+        }
+        for (lot_id, lot) in &hop.filled {
+            LOTS.save(deps.storage, *lot_id, lot)?;
+            res = res.add_attribute("filled_lot", lot_id.to_string());
         }
         POOLS.save(deps.storage, hop.pool_id, &hop.after)?;
         res = res

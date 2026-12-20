@@ -2,7 +2,7 @@
 name = "redlion-amm-v3"
 description = "Concentrated liquidity swap pools for pairs of bank denoms"
 edition.workspace = true
-version.workspace = true
+version = "0.3.0"
 license.workspace = true
 
 [lib]

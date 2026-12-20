@@ -1,4 +1,5 @@
-"""Gas of redlion-amm-v3 on the local test chain (test keys, test tokens). Argument: the wasm file."""
+"""Gas of redlion-amm-v3 on the local test chain (test keys, test tokens). Argument: the wasm file.
+With REWARDS=1 every measured pool pays rewards in three coins with eight programs running."""
 import json
 import os
 import re
@@ -82,6 +83,28 @@ for fee in (30, 5, 100):
     execute({"create_pool": {"denom0": "uatom", "denom1": USDC, "fee_bps": fee, "sqrt_price": str(Q96)}})
 print("contract", CONTRACT, "code", code)
 
+REWARD_COINS = []
+
+
+def incentivize(pool_id):
+    """The most a pool can carry: three reward coins and eight programs."""
+    if not os.environ.get("REWARDS"):
+        return
+    if not REWARD_COINS:
+        for k in range(3):
+            name = f"rew{k}x{int(time.time())}"
+            send(["tokenfactory", "create-denom", name])
+            REWARD_COINS.append(f"factory/{ME}/{name}")
+            send(["tokenfactory", "mint", f"100000000000{REWARD_COINS[k]}"])
+            execute({"set_reward_denom": {"denom": REWARD_COINS[k], "min_amount": "1"}})
+    for i in range(8):
+        execute({"add_incentive": {"pool_id": pool_id, "duration_secs": 604800}}, f"1000000000{REWARD_COINS[i % 3]}")
+    print(f"pool {pool_id}: 3 reward coins, 8 programs")
+
+
+for pool_id in (1, 2, 3):
+    incentivize(pool_id)
+
 
 def open_msg(pool, lower, upper):
     return {"open_position": {"pool_id": pool, "lower_tick": lower, "upper_tick": upper, "min0": "0", "min1": "0"}}
@@ -138,7 +161,61 @@ print("  increase            ", estimate({"increase": {"position_id": pid, "min0
                                           f"1000000uatom,1000000{USDC}"))
 execute(swap_msg([2]), "5000000uatom")
 print("  collect             ", estimate({"collect": {"position_id": pid}}))
+if os.environ.get("REWARDS"):
+    time.sleep(6)
+    execute({"collect": {"position_id": pid}})
+    print("  claim rewards       ", estimate({"claim_rewards": {}}))
 liq = query({"position": {"position_id": pid}})["position"]["liquidity"]
 print("  decrease, all       ", estimate({"decrease": {"position_id": pid, "liquidity": liq, "min0": "0", "min1": "0"}}))
 print("  swap, one pool      ", estimate(swap_msg([2]), "1000000uatom"))
 print("  swap, three pools   ", estimate(swap_msg([2, 3, 1]), "1000000uatom"))
+
+# limit orders: one lot after another above the price, then one swap that fills them all
+sub2 = f"usdl{int(time.time())}"
+send(["tokenfactory", "create-denom", sub2])
+LIMIT = f"factory/{ME}/{sub2}"
+send(["tokenfactory", "mint", f"100000000000{LIMIT}"])
+execute({"create_pool": {"denom0": "uatom", "denom1": LIMIT, "fee_bps": 30, "sqrt_price": str(Q96)}})
+ORDER_POOL = query({"pools": {"limit": 10}})[-1]["pool_id"]
+ORDERS = 299
+incentivize(ORDER_POOL)
+
+
+def place_msg(k):
+    return {"place_order": {"pool_id": ORDER_POOL, "lower_tick": 60 * k}}
+
+
+print()
+for first in range(1, ORDERS + 1, BATCH):
+    txs = []
+    for k in range(first, min(first + BATCH, ORDERS + 1)):
+        p = run(["tx", "wasm", "execute", CONTRACT, json.dumps(place_msg(k)), "--amount", f"{U}uatom",
+                 "--from", ME, *KEY, "--gas", "30000000", "--generate-only"])
+        txs.append(json.loads(p.stdout))
+    tx = txs[0]
+    tx["body"]["messages"] = [m for t in txs for m in t["body"]["messages"]]
+    tx["auth_info"]["fee"] = {"amount": [{"denom": "uatom", "amount": "60000000"}], "gas_limit": "30000000",
+                              "payer": "", "granter": ""}
+    open("unsigned.json", "w").write(json.dumps(tx))
+    run(["tx", "sign", "unsigned.json", "--from", "deployer", "--keyring-backend", "test", "--chain-id",
+         "liatom-local", "--output-document", "signed.json"])
+    res = wait(run(["tx", "broadcast", "signed.json", "-o", "json", "--broadcast-mode", "sync"]).stdout)
+    print(f"orders {first}..{min(first + BATCH, ORDERS + 1) - 1}: {res['gas_used']} gas in one tx", flush=True)
+
+
+def through(n):
+    need = [U * 1.0001 ** (60 * k + 30) for k in range(1, n + 1)]
+    return int((sum(need[:-1]) + need[-1] * 1.5) / 0.997)
+
+
+print("\nswap filling N orders:")
+for n in (1, 2, 10, 50, 100, 150, 200, 298):
+    print(f"  N={n:<4} {estimate(swap_msg([ORDER_POOL]), f'{through(n)}{LIMIT}')}")
+res = send(["wasm", "execute", CONTRACT, json.dumps(swap_msg([ORDER_POOL])), "--amount", f"{through(100)}{LIMIT}"])
+print(f"real swap filling 100: gas used {res['gas_used']}, lots filled {len(attr(res, 'wasm', 'filled_lot'))}")
+first = query({"orders": {"owner": ME, "limit": 30}})
+print("  claim 1             ", estimate({"claim_orders": {"order_ids": [first[0]["order_id"]]}}))
+print("  claim 30            ", estimate({"claim_orders": {"order_ids": [o["order_id"] for o in first]}}))
+last = query({"orders": {"owner": ME, "start_after": ORDERS - 1, "limit": 1}})[0]["order_id"]
+print("  cancel              ", estimate({"cancel_order": {"order_id": last}}))
+print("  place, new lot      ", estimate(place_msg(400), f"{U}uatom"))

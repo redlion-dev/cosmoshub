@@ -34,7 +34,7 @@ RUSTFLAGS="-C target-cpu=mvp -C link-arg=-s -C link-arg=--allow-undefined \
   cargo +"$TOOLCHAIN" build --locked --release --lib --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort -p redlion-bridge
 
 mkdir -p artifacts
-CONTRACTS="liatom_hub redlion_amm redlion_lend redlion_lend_v2 redlion_bridge"
+CONTRACTS="liatom_hub redlion_amm redlion_amm_v3 redlion_lend redlion_lend_v2 redlion_bridge"
 : > artifacts/checksums.txt
 for c in $CONTRACTS; do
   cp target/wasm32-unknown-unknown/release/$c.wasm artifacts/$c.wasm

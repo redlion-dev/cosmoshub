@@ -75,6 +75,45 @@ pub enum ContractError {
     #[error("{denom} does not exist on this chain")]
     UnknownDenom { denom: String },
 
+    #[error("no order {order_id}")]
+    NoSuchOrder { order_id: u64 },
+
+    #[error("the price of the order is already reached; a sell order goes above the current price, a buy order below")]
+    OrderPrice {},
+
+    #[error("an order must be worth at least {min}")]
+    OrderTooSmall { min: String },
+
+    #[error("order {order_id} is filled; claim it")]
+    OrderFilled { order_id: u64 },
+
+    #[error("order {order_id} is not filled yet")]
+    OrderNotFilled { order_id: u64 },
+
+    #[error("claim 1 to {max} orders at once")]
+    BadClaim { max: usize },
+
+    #[error("rewards cannot be added in {denom}")]
+    RewardDenomNotAllowed { denom: String },
+
+    #[error("a reward program needs at least {min}")]
+    IncentiveTooSmall { min: String },
+
+    #[error("a reward program runs from {min} to {max} seconds")]
+    BadDuration { min: u64, max: u64 },
+
+    #[error("a pool pays rewards in at most {max} coins")]
+    TooManyRewards { max: usize },
+
+    #[error("a pool has at most {max} reward programs running")]
+    TooManyPrograms { max: usize },
+
+    #[error("no ended program {program_id} with anything to take back")]
+    NoSuchProgram { program_id: u64 },
+
+    #[error("program {program_id} is still running")]
+    ProgramRunning { program_id: u64 },
+
     #[error("invalid config: {reason}")]
     InvalidConfig { reason: String },
 }

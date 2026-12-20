@@ -1,7 +1,7 @@
 use cosmwasm_std::testing::{message_info, mock_dependencies, mock_env, MockApi, MockQuerier};
 use cosmwasm_std::{
-    coin, from_json, Addr, BankMsg, Coin, CosmosMsg, MemoryStorage, Order, OwnedDeps, Response,
-    Storage, Uint128, Uint256,
+    coin, from_json, Addr, BankMsg, Coin, CosmosMsg, Env, MemoryStorage, Order, OwnedDeps,
+    Response, Storage, Uint128, Uint256,
 };
 use serde::de::DeserializeOwned;
 
@@ -28,6 +28,8 @@ struct World {
     treasury: Addr,
     alice: Addr,
     bob: Addr,
+    /// Seconds since `mock_env`.
+    later: u64,
 }
 
 fn u(v: u128) -> Uint128 {
@@ -87,7 +89,14 @@ impl World {
             treasury,
             alice,
             bob,
+            later: 0,
         }
+    }
+
+    fn env(&self) -> Env {
+        let mut env = mock_env();
+        env.block.time = env.block.time.plus_seconds(self.later);
+        env
     }
 
     /// With pool 1 ATOM/USDC at price one, 0.3%.
@@ -110,12 +119,8 @@ impl World {
             .storage
             .range(None, None, Order::Ascending)
             .collect();
-        let result = execute(
-            self.deps.as_mut(),
-            mock_env(),
-            message_info(who, funds),
-            msg,
-        );
+        let env = self.env();
+        let result = execute(self.deps.as_mut(), env, message_info(who, funds), msg);
         if result.is_err() {
             let mut storage = MemoryStorage::new();
             for (k, v) in before {
@@ -127,7 +132,7 @@ impl World {
     }
 
     fn get<T: DeserializeOwned>(&self, msg: QueryMsg) -> T {
-        from_json(query(self.deps.as_ref(), mock_env(), msg).unwrap()).unwrap()
+        from_json(query(self.deps.as_ref(), self.env(), msg).unwrap()).unwrap()
     }
 
     fn create(
@@ -242,7 +247,8 @@ impl World {
         let pool = self.pool();
         let (mut owe0, mut owe1, mut active) = (0u128, 0u128, 0u128);
         let mut ticks = std::collections::BTreeMap::<i32, (u128, i128)>::new();
-        for (id, p) in self.positions() {
+        // pool 1 alone: its books are what is checked here
+        for (id, p) in self.positions().into_iter().filter(|(_, p)| p.pool_id == 1) {
             let r = self.position(id);
             owe0 += (r.amount0 + r.fees0).u128();
             owe1 += (r.amount1 + r.fees1).u128();
@@ -1212,3 +1218,9 @@ fn a_simulated_deposit_fails_where_the_real_one_would() {
         ContractError::Paused {}
     );
 }
+
+#[path = "tests_orders.rs"]
+mod orders;
+
+#[path = "tests_rewards.rs"]
+mod incentives;

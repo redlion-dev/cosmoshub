@@ -12,10 +12,12 @@ use crate::msg::{
     AddResponse, ExecuteMsg, InstantiateMsg, MigrateMsg, PoolResponse, PositionResponse, QueryMsg,
     SwapResponse, TickResponse,
 };
+use crate::orders;
+use crate::rewards;
 use crate::state::{
-    Config, FeeTier, Oracle, Pool, Position, Tick, CONFIG, CONTRACT_INFO, CONTRACT_NAME,
-    FEE_CEIL_BPS, FEE_FLOOR_BPS, MAX_TICK_SPACING, MAX_TIERS, NEXT_POOL, NEXT_POSITION, ORACLES,
-    OWNED, POOLS, POSITIONS, PROTOCOL_SHARE_CEIL_BPS, TICKS,
+    Config, FeeTier, Oracle, OrderConfig, Pool, Position, Tick, CONFIG, CONTRACT_INFO,
+    CONTRACT_NAME, FEE_CEIL_BPS, FEE_FLOOR_BPS, MAX_TICK_SPACING, MAX_TIERS, NEXT_POOL,
+    NEXT_POSITION, ORACLES, ORDER_CONFIG, OWNED, POOLS, POSITIONS, PROTOCOL_SHARE_CEIL_BPS, TICKS,
 };
 use crate::swap;
 
@@ -44,6 +46,7 @@ pub fn instantiate(
     };
     validate_config(&cfg, &env.contract.address)?;
     CONFIG.save(deps.storage, &cfg)?;
+    ORDER_CONFIG.save(deps.storage, &first_order_config(&cfg))?;
     NEXT_POOL.save(deps.storage, &1)?;
     NEXT_POSITION.save(deps.storage, &1)?;
     CONTRACT_INFO.save(
@@ -73,24 +76,54 @@ pub fn execute(
             upper_tick,
             min0,
             min1,
-        } => open_position(deps, info, pool_id, (lower_tick, upper_tick), (min0, min1)),
+        } => open_position(
+            deps,
+            env,
+            info,
+            pool_id,
+            (lower_tick, upper_tick),
+            (min0, min1),
+        ),
         ExecuteMsg::Increase {
             position_id,
             min0,
             min1,
-        } => increase(deps, info, position_id, (min0, min1)),
+        } => increase(deps, env, info, position_id, (min0, min1)),
         ExecuteMsg::Decrease {
             position_id,
             liquidity,
             min0,
             min1,
-        } => decrease(deps, info, position_id, liquidity, (min0, min1)),
-        ExecuteMsg::Collect { position_id } => collect(deps, info, position_id),
+        } => decrease(deps, env, info, position_id, liquidity, (min0, min1)),
+        ExecuteMsg::Collect { position_id } => collect(deps, env, info, position_id),
         ExecuteMsg::Swap {
             route,
             min_out,
             receiver,
         } => swap::swap(deps, env, info, route, min_out, receiver),
+        ExecuteMsg::PlaceOrder {
+            pool_id,
+            lower_tick,
+        } => orders::place(deps, env, info, pool_id, lower_tick),
+        ExecuteMsg::CancelOrder { order_id } => orders::cancel(deps, env, info, order_id),
+        ExecuteMsg::ClaimOrders { order_ids } => orders::claim(deps, info, order_ids),
+        ExecuteMsg::AddIncentive {
+            pool_id,
+            duration_secs,
+        } => rewards::add(deps, env, info, pool_id, duration_secs),
+        ExecuteMsg::ReclaimIncentive {
+            pool_id,
+            program_id,
+        } => rewards::reclaim(deps, env, info, pool_id, program_id),
+        ExecuteMsg::ClaimRewards { denoms } => rewards::claim(deps, info, denoms),
+        ExecuteMsg::SetRewardDenom { denom, min_amount } => {
+            rewards::set_denom(deps, info, denom, min_amount)
+        }
+        ExecuteMsg::RemoveRewardDenom { denom } => rewards::remove_denom(deps, info, denom),
+        ExecuteMsg::UpdateOrderConfig {
+            min_order,
+            auto_claim,
+        } => orders::update_config(deps, info, min_order, auto_claim),
         ExecuteMsg::UpdateConfig {
             treasury,
             public_creation,
@@ -164,10 +197,22 @@ pub fn migrate(deps: DepsMut, _env: Env, _msg: MigrateMsg) -> Result<Response, C
         return Err(ContractError::WrongMigration {});
     }
     CONTRACT_INFO.save(deps.storage, &(name, VERSION.to_string()))?;
+    if ORDER_CONFIG.may_load(deps.storage)?.is_none() {
+        let cfg = CONFIG.load(deps.storage)?;
+        ORDER_CONFIG.save(deps.storage, &first_order_config(&cfg))?;
+    }
     Ok(Response::new()
         .add_attribute("action", "migrate")
         .add_attribute("from_version", from)
         .add_attribute("to_version", VERSION))
+}
+
+/// The smallest order starts at the smallest position; filled orders are claimed by their owners.
+fn first_order_config(cfg: &Config) -> OrderConfig {
+    OrderConfig {
+        min_order: cfg.min_position.clone(),
+        auto_claim: false,
+    }
 }
 
 /// Plain `x.y.z` only; pre-release and build suffixes are refused rather than guessed at.
@@ -232,7 +277,7 @@ fn invalid(reason: &str) -> ContractError {
     }
 }
 
-fn no_funds(info: &MessageInfo) -> Result<(), ContractError> {
+pub(crate) fn no_funds(info: &MessageInfo) -> Result<(), ContractError> {
     if info.funds.is_empty() {
         Ok(())
     } else {
@@ -240,7 +285,7 @@ fn no_funds(info: &MessageInfo) -> Result<(), ContractError> {
     }
 }
 
-fn admin_only(deps: Deps, info: &MessageInfo) -> Result<Config, ContractError> {
+pub(crate) fn admin_only(deps: Deps, info: &MessageInfo) -> Result<Config, ContractError> {
     no_funds(info)?;
     let cfg = CONFIG.load(deps.storage)?;
     if info.sender != cfg.admin {
@@ -346,6 +391,8 @@ fn create_pool(
         max_reserve0: Uint128::MAX,
         max_reserve1: Uint128::MAX,
         paused: false,
+        rewards: vec![],
+        reward_time: 0,
     };
     POOLS.save(deps.storage, id, &pool)?;
     ORACLES.save(
@@ -391,7 +438,7 @@ fn own_position(
 
 // ---------------------------------------------------------------- ticks and fees
 
-fn check_range(lower: i32, upper: i32, spacing: u16) -> Result<(), ContractError> {
+pub(crate) fn check_range(lower: i32, upper: i32, spacing: u16) -> Result<(), ContractError> {
     let s = i32::from(spacing);
     let ok = lower < upper
         && lower % s == 0
@@ -406,25 +453,25 @@ fn check_range(lower: i32, upper: i32, spacing: u16) -> Result<(), ContractError
 }
 
 /// The most liquidity one tick may carry: with every tick of the grid full, the sum still fits.
-fn max_per_tick(spacing: u16) -> Uint128 {
+pub(crate) fn max_per_tick(spacing: u16) -> Uint128 {
     let ticks = (math::MAX_TICK / i32::from(spacing)) * 2 + 1;
     Uint128::new(u128::MAX / ticks as u128)
 }
 
 #[derive(Clone, Copy)]
-enum Change {
+pub(crate) enum Change {
     Add(Uint128),
     Remove(Uint128),
 }
 
 #[derive(Clone, Copy)]
-enum End {
+pub(crate) enum End {
     Lower,
     Upper,
 }
 
 /// Adds or removes a position's liquidity at one of its ends. A tick nobody uses is deleted.
-fn update_tick(
+pub(crate) fn update_tick(
     deps: &mut DepsMut,
     pool_id: u64,
     pool: &Pool,
@@ -438,10 +485,27 @@ fn update_tick(
         None if tick <= pool.tick => Tick {
             fee_outside0: pool.fee_growth0,
             fee_outside1: pool.fee_growth1,
+            reward_outside: rewards::new_tick_outside(pool, tick),
             ..Tick::default()
         },
         None => Tick::default(),
     };
+    shift_tick(&mut t, pool.tick_spacing, end, change)?;
+    if t.liquidity_gross.is_zero() {
+        TICKS.remove(deps.storage, (pool_id, tick));
+    } else {
+        TICKS.save(deps.storage, (pool_id, tick), &t)?;
+    }
+    Ok(())
+}
+
+/// The change to one tick record itself.
+pub(crate) fn shift_tick(
+    t: &mut Tick,
+    spacing: u16,
+    end: End,
+    change: Change,
+) -> Result<(), ContractError> {
     let amount = match change {
         Change::Add(a) | Change::Remove(a) => a,
     };
@@ -454,7 +518,7 @@ fn update_tick(
     match change {
         Change::Add(a) => {
             t.liquidity_gross = t.liquidity_gross.checked_add(a)?;
-            if t.liquidity_gross > max_per_tick(pool.tick_spacing) {
+            if t.liquidity_gross > max_per_tick(spacing) {
                 return Err(ContractError::TickFull {});
             }
             t.liquidity_net = t.liquidity_net.checked_add(net)?;
@@ -464,42 +528,40 @@ fn update_tick(
             t.liquidity_net = t.liquidity_net.checked_sub(net)?;
         }
     }
-    if t.liquidity_gross.is_zero() {
-        TICKS.remove(deps.storage, (pool_id, tick));
-    } else {
-        TICKS.save(deps.storage, (pool_id, tick), &t)?;
-    }
     Ok(())
 }
 
-/// Fee growth earned inside a range so far (wrapping; only differences of two readings mean anything).
-fn fee_inside(
-    deps: Deps,
-    position: &Position,
+/// The same from tick records that are at hand.
+pub(crate) fn accrued(
     pool: &Pool,
-) -> Result<(Uint256, Uint256), ContractError> {
-    let lower = TICKS.load(deps.storage, (position.pool_id, position.lower_tick))?;
-    let upper = TICKS.load(deps.storage, (position.pool_id, position.upper_tick))?;
+    (lower_tick, upper_tick): (i32, i32),
+    lower: &Tick,
+    upper: &Tick,
+) -> (Uint256, Uint256) {
     let one = |global: Uint256, low: Uint256, high: Uint256| {
-        let below = if pool.tick >= position.lower_tick {
+        let below = if pool.tick >= lower_tick {
             low
         } else {
             global.wrapping_sub(low)
         };
-        let above = if pool.tick < position.upper_tick {
+        let above = if pool.tick < upper_tick {
             high
         } else {
             global.wrapping_sub(high)
         };
         global.wrapping_sub(below).wrapping_sub(above)
     };
-    Ok((
+    (
         one(pool.fee_growth0, lower.fee_outside0, upper.fee_outside0),
         one(pool.fee_growth1, lower.fee_outside1, upper.fee_outside1),
-    ))
+    )
 }
 
-fn earned(now: Uint256, then: Uint256, liquidity: Uint128) -> Result<Uint128, ContractError> {
+pub(crate) fn earned(
+    now: Uint256,
+    then: Uint256,
+    liquidity: Uint128,
+) -> Result<Uint128, ContractError> {
     let v = now.wrapping_sub(then).full_mul(Uint256::from(liquidity)) >> 128;
     let v = Uint256::try_from(v).map_err(|_| MathError::Overflow)?;
     Ok(Uint128::try_from(v).map_err(|_| MathError::Overflow)?)
@@ -507,7 +569,10 @@ fn earned(now: Uint256, then: Uint256, liquidity: Uint128) -> Result<Uint128, Co
 
 /// Moves the fees earned since the last count into what the position is owed. Its ticks must exist.
 fn accrue(deps: Deps, position: &mut Position, pool: &Pool) -> Result<(), ContractError> {
-    let (inside0, inside1) = fee_inside(deps, position, pool)?;
+    let range = (position.lower_tick, position.upper_tick);
+    let lower = TICKS.load(deps.storage, (position.pool_id, range.0))?;
+    let upper = TICKS.load(deps.storage, (position.pool_id, range.1))?;
+    let (inside0, inside1) = accrued(pool, range, &lower, &upper);
     if !position.liquidity.is_zero() {
         position.owed0 = position.owed0.checked_add(earned(
             inside0,
@@ -522,7 +587,7 @@ fn accrue(deps: Deps, position: &mut Position, pool: &Pool) -> Result<(), Contra
     }
     position.fee_inside0 = inside0;
     position.fee_inside1 = inside1;
-    Ok(())
+    rewards::accrue(position, &rewards::inside(pool, range, &lower, &upper))
 }
 
 // ---------------------------------------------------------------- positions
@@ -548,7 +613,7 @@ fn holdings(
 }
 
 /// What `amount0` and `amount1` buy in the range: the liquidity and the coins it takes.
-fn quote_add(
+pub(crate) fn quote_add(
     pool: &Pool,
     (lower, upper): (i32, i32),
     (amount0, amount1): (Uint128, Uint128),
@@ -570,7 +635,12 @@ fn quote_add(
 }
 
 /// The value of `amount0` and `amount1` in `denom` at the pool price, if the pool holds that coin.
-fn value_in(pool: &Pool, denom: &str, amount0: Uint128, amount1: Uint128) -> Option<Uint512> {
+pub(crate) fn value_in(
+    pool: &Pool,
+    denom: &str,
+    amount0: Uint128,
+    amount1: Uint128,
+) -> Option<Uint512> {
     let squared = Uint512::from(pool.sqrt_price) * Uint512::from(pool.sqrt_price);
     let (a0, a1) = (Uint512::from(amount0), Uint512::from(amount1));
     if denom == pool.denom0 {
@@ -597,7 +667,11 @@ fn check_size(cfg: &Config, pool: &Pool, position: &Position) -> Result<(), Cont
 }
 
 /// Only the coin a deposit adds is held to its cap: fees and swaps may leave a balance above it.
-fn check_caps(pool: &Pool, added0: Uint128, added1: Uint128) -> Result<(), ContractError> {
+pub(crate) fn check_caps(
+    pool: &Pool,
+    added0: Uint128,
+    added1: Uint128,
+) -> Result<(), ContractError> {
     for (denom, added, after, max) in [
         (&pool.denom0, added0, pool.balance0, pool.max_reserve0),
         (&pool.denom1, added1, pool.balance1, pool.max_reserve1),
@@ -652,7 +726,7 @@ pub(crate) fn send(to: &Addr, coins: Vec<Coin>) -> Option<BankMsg> {
     })
 }
 
-fn pair(pool: &Pool, amount0: Uint128, amount1: Uint128) -> Vec<Coin> {
+pub(crate) fn pair(pool: &Pool, amount0: Uint128, amount1: Uint128) -> Vec<Coin> {
     let mut coins = vec![
         coin(amount0.u128(), &pool.denom0),
         coin(amount1.u128(), &pool.denom1),
@@ -664,6 +738,7 @@ fn pair(pool: &Pool, amount0: Uint128, amount1: Uint128) -> Vec<Coin> {
 /// Puts the attached coins into `position` and returns what the range does not take.
 fn deposit(
     mut deps: DepsMut,
+    env: Env,
     info: MessageInfo,
     position_id: u64,
     mut pool: Pool,
@@ -677,6 +752,7 @@ fn deposit(
     at_least((add.amount0, add.amount1), min)?;
 
     let pool_id = position.pool_id;
+    rewards::sync(deps.storage, &env, pool_id, &mut pool)?;
     let change = Change::Add(add.liquidity);
     update_tick(
         &mut deps,
@@ -724,6 +800,7 @@ fn deposit(
 
 fn open_position(
     deps: DepsMut,
+    env: Env,
     info: MessageInfo,
     pool_id: u64,
     (lower_tick, upper_tick): (i32, i32),
@@ -744,26 +821,30 @@ fn open_position(
         fee_inside1: Uint256::zero(),
         owed0: Uint128::zero(),
         owed1: Uint128::zero(),
+        rewards: vec![],
     };
-    Ok(deposit(deps, info, position_id, pool, position, min)?
+    Ok(deposit(deps, env, info, position_id, pool, position, min)?
         .add_attribute("action", "open_position"))
 }
 
 fn increase(
     deps: DepsMut,
+    env: Env,
     info: MessageInfo,
     position_id: u64,
     min: (Uint128, Uint128),
 ) -> Result<Response, ContractError> {
     let position = own_position(deps.as_ref(), &info, position_id)?;
     let pool = load_pool(deps.as_ref(), position.pool_id)?;
-    Ok(deposit(deps, info, position_id, pool, position, min)?.add_attribute("action", "increase"))
+    Ok(deposit(deps, env, info, position_id, pool, position, min)?
+        .add_attribute("action", "increase"))
 }
 
 /// Withdrawing works whatever else is stopped. The only admin setting it looks at is the smallest size of
 /// what stays behind; taking everything is always allowed.
 fn decrease(
     mut deps: DepsMut,
+    env: Env,
     info: MessageInfo,
     position_id: u64,
     liquidity: Uint128,
@@ -781,6 +862,7 @@ fn decrease(
     }
     let pool_id = position.pool_id;
     let mut pool = load_pool(deps.as_ref(), pool_id)?;
+    rewards::sync(deps.storage, &env, pool_id, &mut pool)?;
     accrue(deps.as_ref(), &mut position, &pool)?;
     let (amount0, amount1) = holdings(&pool, &position, liquidity, false)?;
     at_least((amount0, amount1), min)?;
@@ -813,6 +895,9 @@ fn decrease(
     let out1 = amount1.checked_add(fees1)?;
     pool.balance0 = pool.balance0.checked_sub(out0)?;
     pool.balance1 = pool.balance1.checked_sub(out1)?;
+    let reward = rewards::take_owed(&mut pool, &mut position);
+    rewards::credit(deps.storage, &info.sender, &reward)?;
+    let reward_text = coins_text(&reward);
 
     if position.liquidity.is_zero() {
         POSITIONS.remove(deps.storage, position_id);
@@ -824,6 +909,7 @@ fn decrease(
     POOLS.save(deps.storage, pool_id, &pool)?;
     Ok(Response::new()
         .add_messages(send(&info.sender, pair(&pool, out0, out1)))
+        .add_attribute("rewards", reward_text)
         .add_attribute("action", "decrease")
         .add_attribute("pool_id", pool_id.to_string())
         .add_attribute("position_id", position_id.to_string())
@@ -835,13 +921,28 @@ fn decrease(
         .add_attribute("fees1", fees1))
 }
 
-fn collect(deps: DepsMut, info: MessageInfo, position_id: u64) -> Result<Response, ContractError> {
+pub(crate) fn coins_text(coins: &[Coin]) -> String {
+    coins
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn collect(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    position_id: u64,
+) -> Result<Response, ContractError> {
     no_funds(&info)?;
     let mut position = own_position(deps.as_ref(), &info, position_id)?;
     let mut pool = load_pool(deps.as_ref(), position.pool_id)?;
+    rewards::sync(deps.storage, &env, position.pool_id, &mut pool)?;
     accrue(deps.as_ref(), &mut position, &pool)?;
     let (fees0, fees1) = (position.owed0, position.owed1);
-    if fees0.is_zero() && fees1.is_zero() {
+    let reward = rewards::take_owed(&mut pool, &mut position);
+    if fees0.is_zero() && fees1.is_zero() && reward.is_empty() {
         return Err(ContractError::ZeroAmount {});
     }
     position.owed0 = Uint128::zero();
@@ -850,8 +951,11 @@ fn collect(deps: DepsMut, info: MessageInfo, position_id: u64) -> Result<Respons
     pool.balance1 = pool.balance1.checked_sub(fees1)?;
     POSITIONS.save(deps.storage, position_id, &position)?;
     POOLS.save(deps.storage, position.pool_id, &pool)?;
+    rewards::credit(deps.storage, &info.sender, &reward)?;
+    let reward_text = coins_text(&reward);
     Ok(Response::new()
         .add_messages(send(&info.sender, pair(&pool, fees0, fees1)))
+        .add_attribute("rewards", reward_text)
         .add_attribute("action", "collect")
         .add_attribute("pool_id", position.pool_id.to_string())
         .add_attribute("position_id", position_id.to_string())
@@ -862,12 +966,14 @@ fn collect(deps: DepsMut, info: MessageInfo, position_id: u64) -> Result<Respons
 
 // ---------------------------------------------------------------- queries
 
-fn describe(deps: Deps, position_id: u64) -> Result<PositionResponse, ContractError> {
+fn describe(deps: Deps, env: &Env, position_id: u64) -> Result<PositionResponse, ContractError> {
     let position = load_position(deps, position_id)?;
     let pool = load_pool(deps, position.pool_id)?;
+    let pool = rewards::synced(deps, env, position.pool_id, pool)?;
     let (amount0, amount1) = holdings(&pool, &position, position.liquidity, false)?;
     let mut counted = position.clone();
     accrue(deps, &mut counted, &pool)?;
+    let owed: Vec<Uint128> = counted.rewards.iter().map(|m| m.owed).collect();
     Ok(PositionResponse {
         position_id,
         position,
@@ -875,6 +981,7 @@ fn describe(deps: Deps, position_id: u64) -> Result<PositionResponse, ContractEr
         amount1,
         fees0: counted.owed0,
         fees1: counted.owed1,
+        rewards: rewards::coins(&pool, &owed),
     })
 }
 
@@ -908,6 +1015,7 @@ fn simulate_add(
             fee_inside1: Uint256::zero(),
             owed0: Uint128::zero(),
             owed1: Uint128::zero(),
+            rewards: vec![],
         },
     };
     let add = quote_add(&pool, (lower, upper), amounts)?;
@@ -953,7 +1061,7 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> Result<Binary, ContractErro
                 .collect::<StdResult<_>>()?;
             to_json_binary(&pools)?
         }
-        QueryMsg::Position { position_id } => to_json_binary(&describe(deps, position_id)?)?,
+        QueryMsg::Position { position_id } => to_json_binary(&describe(deps, &env, position_id)?)?,
         QueryMsg::Positions {
             owner,
             start_after,
@@ -972,7 +1080,7 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> Result<Binary, ContractErro
                 .collect::<StdResult<_>>()?;
             let positions = ids
                 .into_iter()
-                .map(|id| describe(deps, id))
+                .map(|id| describe(deps, &env, id))
                 .collect::<Result<Vec<_>, _>>()?;
             to_json_binary(&positions)?
         }
@@ -984,6 +1092,35 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> Result<Binary, ContractErro
             let (out, fees) = swap::simulate(deps, &route, denom, amount)?;
             to_json_binary(&SwapResponse { out, fees })?
         }
+        QueryMsg::OrderConfig {} => to_json_binary(&ORDER_CONFIG.load(deps.storage)?)?,
+        QueryMsg::Order { order_id } => to_json_binary(&orders::describe(deps, &env, order_id)?)?,
+        QueryMsg::Incentives {
+            pool_id,
+            ended_after,
+            limit,
+        } => to_json_binary(&rewards::incentives(
+            deps,
+            &env,
+            pool_id,
+            ended_after,
+            page(limit),
+        )?)?,
+        QueryMsg::RewardDenoms {} => to_json_binary(&rewards::denoms(deps)?)?,
+        QueryMsg::RewardBalance { owner } => {
+            let owner = deps.api.addr_validate(&owner)?;
+            to_json_binary(&rewards::balance(deps, &owner)?)?
+        }
+        QueryMsg::Orders {
+            owner,
+            start_after,
+            limit,
+        } => to_json_binary(&orders::list(deps, &env, owner, start_after, page(limit))?)?,
+        QueryMsg::SimulateOrder {
+            pool_id,
+            lower_tick,
+            denom,
+            amount,
+        } => to_json_binary(&orders::simulate(deps, pool_id, lower_tick, denom, amount)?)?,
         QueryMsg::Observe { pool_id } => {
             let pool = load_pool(deps, pool_id)?;
             to_json_binary(&swap::observe(

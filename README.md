@@ -9,7 +9,7 @@ CosmWasm contracts and services that Red Lion builds for Cosmos Hub. This reposi
 | [Lending](#pools-lending-and-the-price-oracle) (`redlion-lend`) | `contracts/redlion-lend` | code `899` uploaded, no contract yet |
 | [Lending with shared collateral](docs/review-lend-v2.md) (`redlion-lend-v2`) | `contracts/redlion-lend-v2` | code `902` uploaded, no contract yet |
 | [Fee wrapper for USDC over IBC](docs/review-bridge.md) (`redlion-bridge`) | `contracts/redlion-bridge` | code `909`; contract `cosmos16e4s2mm…uw2sgw2fv8` (0.05% fee), tested with 0.1 USDC each way |
-| [Concentrated liquidity pools](docs/review-amm-v3.md) (`redlion-amm-v3`) | `contracts/redlion-amm-v3` | not uploaded; open for review |
+| [Concentrated liquidity pools](docs/review-amm-v3.md) (`redlion-amm-v3`) | `contracts/redlion-amm-v3` | **live**: code `934` (0.3.0), contract `cosmos1et5u7eg…uex2s6x8j2e`; no reward coin allowed yet |
 | [Price oracle](scripts/oracle/README.md) for lending | `scripts/oracle` | used by nothing yet |
 
 ## liATOM

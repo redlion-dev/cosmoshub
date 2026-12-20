@@ -5,6 +5,8 @@ pub mod contract;
 pub mod error;
 pub mod math;
 pub mod msg;
+mod orders;
+mod rewards;
 pub mod state;
 mod swap;
 
