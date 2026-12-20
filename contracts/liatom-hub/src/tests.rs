@@ -4541,3 +4541,25 @@ mod pack_of_forty {
         assert!(res.messages.len() <= 41 + 1 + 3, "{} messages", res.messages.len());
     }
 }
+
+#[test]
+fn only_the_admin_sweeps_rewards_and_nothing_is_priced() {
+    let (mut deps, env, _) = setup();
+    let admin = deps.api.addr_make("admin");
+    let anyone = deps.api.addr_make("anyone");
+    let msg = ExecuteMsg::SweepRewards { validator: "val1".to_string() };
+
+    let err = execute(deps.as_mut(), env.clone(), message_info(&anyone, &[]), msg.clone()).unwrap_err();
+    assert!(matches!(err, ContractError::Unauthorized {}));
+    let err = execute(deps.as_mut(), env.clone(), message_info(&admin, &[coin(1, ATOM)]), msg.clone()).unwrap_err();
+    assert!(!matches!(err, ContractError::Unauthorized {}));
+
+    // no staking or distribution state at all: the sweep must not ask for any
+    deps.querier = MockQuerier::default();
+    let res = execute(deps.as_mut(), env, message_info(&admin, &[]), msg).unwrap();
+    assert_eq!(res.messages.len(), 1);
+    assert_eq!(
+        res.messages[0].msg,
+        DistributionMsg::WithdrawDelegatorReward { validator: "val1".to_string() }.into()
+    );
+}

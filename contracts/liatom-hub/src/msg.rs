@@ -74,6 +74,11 @@ pub enum ExecuteMsg {
     Rebalance { min_move: Option<Uint128> },
     /// Switch between `balanced` (weights are targets) and `pack` (leader and pack). Stake is not moved.
     SetMode { mode: Mode },
+    /// Withdraw everything one validator owes without pricing the pool. For the case that coins of very many
+    /// denoms in the rewards make every priced operation too expensive to run. The `uatom` withdrawn this way
+    /// lands on the contract balance, which is never priced: the holders lose the rewards accrued with that
+    /// validator since the last harvest. Use `harvest` whenever it still fits in a transaction.
+    SweepRewards { validator: String },
     /// Block new deposits (and, with `full`, also new redemptions). `claim`, `finalize_batch`,
     /// `harvest` and `submit_unbonding` keep working in every mode.
     Pause { mode: PauseMode },

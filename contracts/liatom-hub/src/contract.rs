@@ -202,6 +202,7 @@ pub fn execute(
         ),
         ExecuteMsg::Rebalance { min_move } => execute_rebalance(deps, env, info, min_move),
         ExecuteMsg::SetMode { mode } => execute_set_mode(deps, info, mode),
+        ExecuteMsg::SweepRewards { validator } => execute_sweep_rewards(deps, info, validator),
         ExecuteMsg::Pause { mode } => set_pause(deps, info, Some(mode)),
         ExecuteMsg::Unpause {} => set_pause(deps, info, None),
         ExecuteMsg::ProposeAdmin { new_admin } => propose_admin(deps, info, new_admin),
@@ -1084,6 +1085,15 @@ fn execute_set_mode(deps: DepsMut, info: MessageInfo, mode: Mode) -> Result<Resp
         .add_attribute("mode", if mode == Mode::Pack { "pack" } else { "balanced" }))
 }
 
+/// No query and no price on purpose: this has to run when `compute_pool` no longer can (see the message).
+fn execute_sweep_rewards(deps: DepsMut, info: MessageInfo, validator: String) -> Result<Resp, ContractError> {
+    only_admin(deps.as_ref(), &info)?;
+    Ok(Response::new()
+        .add_message(DistributionMsg::WithdrawDelegatorReward { validator: validator.clone() })
+        .add_attribute("action", "sweep_rewards")
+        .add_attribute("validator", validator))
+}
+
 fn set_pause(
     deps: DepsMut,
     info: MessageInfo,
@@ -1198,12 +1208,14 @@ impl Pool {
 /// The answer of `DelegationTotalRewards`, with the amounts left as text.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct TotalRewards {
+    #[serde(default)]
     rewards: Vec<ValidatorReward>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ValidatorReward {
     validator_address: String,
+    #[serde(default)]
     reward: Vec<RewardText>,
 }
 
@@ -1561,6 +1573,14 @@ fn new_batch(id: u64) -> Batch {
 #[cfg(test)]
 mod reward_reading {
     use super::*;
+
+    #[test]
+    fn lists_left_out_of_the_answer_read_as_empty() {
+        let none: TotalRewards = cosmwasm_std::from_json(br#"{}"#).unwrap();
+        assert_eq!(bond_rewards(&none, "uatom").unwrap(), (vec![], Uint128::zero()));
+        let bare: TotalRewards = cosmwasm_std::from_json(br#"{"rewards":[{"validator_address":"val1"}]}"#).unwrap();
+        assert_eq!(bond_rewards(&bare, "uatom").unwrap(), (vec![("val1".to_string(), Uint128::zero())], Uint128::zero()));
+    }
 
     #[test]
     fn a_foreign_reward_too_large_for_a_decimal_is_not_read() {
