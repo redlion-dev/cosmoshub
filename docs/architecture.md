@@ -191,11 +191,9 @@ The delegation belongs to the contract, not to users. Decision for v1: the contr
 
 ## 12. Pack mode and `migrate` (added after code 849)
 
-Code 849 only knows the balanced mode described above. Code 880 adds a second mode and a `migrate` entry point. Code 935 changes only how pending staking rewards are read: the amounts arrive as text
-and only the bond denom is parsed, so a coin of another denom in the rewards cannot fail the query. Code 937, which the contract on Cosmos Hub runs now, adds
-`SweepRewards { validator }`, an admin-only emergency message for the case that the rewards hold too many denoms for a
-priced operation to run: it withdraws from one validator without pricing the pool, so the ATOM rewards withdrawn that
-way stay on the contract balance and are not counted for the holders.
+Code 849 only knows the balanced mode described above. Code 880 adds a second mode and a `migrate` entry point. Code 935 changes only how pending staking rewards are read (a defect fix). Code 937, which the contract on Cosmos Hub runs now, adds
+`SweepRewards { validator }`, an admin-only emergency message: it withdraws from one validator without pricing the
+pool, so the ATOM rewards withdrawn that way stay on the contract balance and are not counted for the holders.
 
 `Config.mode` is `balanced` (the default, also what a state written by code 849 reads as) or `pack`. The admin switches
 it with `SetMode { mode }`, in either direction, without changing the code; switching clears the LSM inflow marks

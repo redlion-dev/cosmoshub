@@ -26,7 +26,7 @@ Redemptions run in 4-day epoch batches through the chain's 21-day unbonding; hol
 | Contract | `cosmos13mqp6tqu0pu4eeexshkx3k20hplf6z6z6pfkec3dqhdl73hg45mqmc79z0` |
 | Code ID | `937`, built from commit `b9d05d0` of this repository |
 | Code checksum (sha256) | `f71f261c5e3b36ba0a4fec426e7a819d63962a1349194157cfe9d690b50cf3f3` |
-| Previous codes | `935`, commit `109e22a`, checksum `f5d243fcd9ab2c76b22135370cc4da543dec84a763c6a9caa2cb44a98a58483e` (no emergency sweep of rewards); `880`, commit `5936f0f`, checksum `8e3599b72cb6c95f2e85ae54e338000a45a3d4e611d635c25eb14ca0db54e39e` (a foreign coin in the staking rewards could stop it, see [docs/audit-log.md](docs/audit-log.md)); `849`, commit `afeb52e`, checksum `cf46886bc47a9a0767e22707375747d62ce7662ed59a37810be25c1ead68e1a5` (no Pack mode, no `migrate`) |
+| Previous codes | `935`, commit `109e22a`, checksum `f5d243fcd9ab2c76b22135370cc4da543dec84a763c6a9caa2cb44a98a58483e` (no emergency sweep of rewards); `880`, commit `5936f0f`, checksum `8e3599b72cb6c95f2e85ae54e338000a45a3d4e611d635c25eb14ca0db54e39e` (a defect in how pending staking rewards were read, fixed in 935, see [docs/audit-log.md](docs/audit-log.md)); `849`, commit `afeb52e`, checksum `cf46886bc47a9a0767e22707375747d62ce7662ed59a37810be25c1ead68e1a5` (no Pack mode, no `migrate`) |
 | Token | `factory/cosmos13mqp6tqu0pu4eeexshkx3k20hplf6z6z6pfkec3dqhdl73hg45mqmc79z0/liatom` (liATOM, 6 decimals) |
 | Deposit cap | 300 ATOM for the whole pool (raised step by step) |
 | Validator set | one validator at launch: Red Lion |
