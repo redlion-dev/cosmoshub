@@ -115,7 +115,7 @@ Accepted, please say if you disagree with any:
 ## Reviews so far
 
 Four rounds of internal AI review (two reviewers per round, models of the same family as the code's author, so **not
-independent**). One outside AI review came after them (GLM-5.4, below); no review by people. The third round found nothing of medium severity or higher;
+independent**). One outside AI review came after them (GLM-5.4, below); no audit by a specialized security firm. The third round found nothing of medium severity or higher;
 the changes after it were covered by the fourth round, which found one medium issue, fixed by removing code. That
 removal was covered by the outside review.
 

@@ -104,7 +104,7 @@ Report these only if you can show they are worse than described.
 
 ## Reviews so far
 
-AI models only; no audit by people.
+AI models; no audit by a specialized security firm.
 
 | Date | Model | Commit | Result |
 |---|---|---|---|

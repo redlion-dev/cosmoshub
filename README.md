@@ -67,7 +67,7 @@ unless its address is listed here:**
 | `redlion_lend.wasm`, replaced | `886` | `33e4f36` | `9b8e3dc4445b432cd15f0360e98246b59bc3242376a2c5aac387d7d54b9b36e5` |
 
 Review request, assumptions and known limits: [docs/review-amm-lend.md](docs/review-amm-lend.md). They have been
-reviewed by AI models only; there was no audit by people.
+reviewed by AI models; there was no audit by a specialized security firm.
 
 `redlion-lend-v2` is one pool where several coins together are the collateral:
 [design, known limits and reviews](docs/review-lend-v2.md).
