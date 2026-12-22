@@ -1,8 +1,8 @@
 # Review request: concentrated liquidity pools, limit orders and liquidity rewards (`redlion-amm-v3`)
 
 **Live on Cosmos Hub**: version 0.3.0, code `934`, contract
-`cosmos1et5u7egtqtrgq4vlqqzq764h57dpqv9kep7y2u0ne3yqt03uex2s6x8j2e`. No reward coin is allowed yet, so no reward
-program can be added. Findings are welcome, see [SECURITY.md](../SECURITY.md).
+`cosmos1et5u7egtqtrgq4vlqqzq764h57dpqv9kep7y2u0ne3yqt03uex2s6x8j2e`. Rewards may be added in ATOM, liATOM
+and USDC. Findings are welcome, see [SECURITY.md](../SECURITY.md).
 
 To check the deployed code, run `scripts/build-wasm.sh` and compare the sha256 of `artifacts/redlion_amm_v3.wasm`
 (`e167720cde963b636cee9e7e2f877baf2d6e8aa098ad17688efc7291b191b3a8`) with

@@ -8,8 +8,8 @@ CosmWasm contracts and services that Red Lion builds for Cosmos Hub. This reposi
 | [Pools](#pools-lending-and-the-price-oracle) (`redlion-amm`) | `contracts/redlion-amm` | code `885`; replaced by `redlion-amm-v3`, no longer used |
 | [Lending](#pools-lending-and-the-price-oracle) (`redlion-lend`) | `contracts/redlion-lend` | code `899`; closed to new business, replaced by `redlion-lend-v2` |
 | [Lending with shared collateral](docs/review-lend-v2.md) (`redlion-lend-v2`) | `contracts/redlion-lend-v2` | **live**: code `902`, pool `cosmos1y92d2eqhfdwddhph5dz3n9hv6fgrgn7crp2j838jjxyvvczsn5fsdfx88y` |
-| [Fee wrapper for USDC over IBC](docs/review-bridge.md) (`redlion-bridge`) | `contracts/redlion-bridge` | code `909`; contract `cosmos16e4s2mm…uw2sgw2fv8` (0.05% fee), tested with 0.1 USDC each way |
-| [Concentrated liquidity pools](docs/review-amm-v3.md) (`redlion-amm-v3`) | `contracts/redlion-amm-v3` | **live**: code `934` (0.3.0), contract `cosmos1et5u7eg…uex2s6x8j2e`; no reward coin allowed yet |
+| [Fee wrapper for USDC over IBC](docs/review-bridge.md) (`redlion-bridge`) | `contracts/redlion-bridge` | **live**: code `909`, contract `cosmos16e4s2mmvsnck0x4z2ykuznt5h83ylxdpekva9xz4wvx8z8uyuw2sgw2fv8` (0.05% fee) |
+| [Concentrated liquidity pools](docs/review-amm-v3.md) (`redlion-amm-v3`) | `contracts/redlion-amm-v3` | **live**: code `934` (0.3.0), contract `cosmos1et5u7egtqtrgq4vlqqzq764h57dpqv9kep7y2u0ne3yqt03uex2s6x8j2e`; liquidity rewards in ATOM, liATOM and USDC |
 | [Price oracle](scripts/oracle/README.md) for lending | `scripts/oracle` | running |
 
 ## liATOM
@@ -47,23 +47,27 @@ bash scripts/dev/mutation-check.sh
 
 ## Pools, lending and the price oracle
 
-**Anyone can instantiate an uploaded code, so treat any contract running code 885, 886, 899 or 902 as not ours
+**Anyone can instantiate an uploaded code, so treat any contract running code 885, 886, 899, 902, 909 or 934 as not ours
 unless its address is listed here:**
 
 - `redlion-amm`, no longer used: `cosmos18r97zyenuxa4jh4yzmh2dgsv2gzprzawfhwzyl6e54fg9k3pym5skkyx8y` (code `885`).
 - `redlion-lend`, the ATOM market against liATOM, closed to new business: `cosmos1dqflhg90v0vlp0ndlwg4p7evqtp2rfv9t9gvda0m5765y4j97sqsvr320a` (code `899`).
 - `redlion-lend-v2`, the lending pool with shared collateral: `cosmos1y92d2eqhfdwddhph5dz3n9hv6fgrgn7crp2j838jjxyvvczsn5fsdfx88y` (code `902`).
+- `redlion-amm-v3`, the pools: `cosmos1et5u7egtqtrgq4vlqqzq764h57dpqv9kep7y2u0ne3yqt03uex2s6x8j2e` (code `934`).
+- `redlion-bridge`, the fee wrapper for USDC: `cosmos16e4s2mmvsnck0x4z2ykuznt5h83ylxdpekva9xz4wvx8z8uyuw2sgw2fv8` (code `909`).
 
 - `redlion-amm`: constant product (x*y=k) pools with routes of several hops.
 - `redlion-lend`: one code, one market per pair of lent coin and collateral. First: ATOM or injUSDC against liATOM. Any
   other coin can be the collateral of a market of its own. Every market except ATOM against liATOM takes prices signed
-  by several independent instances of the oracle service.
+  by several instances of the oracle service, all run by Red Lion.
 
 | Code | Code ID | Built from | Checksum (sha256) |
 |---|---|---|---|
 | `redlion_amm.wasm` | `885` | `33e4f36` | `37dc2a68e35ea3120a410d17e1dccc698a5ba8709fba8e5787eb72babdb51f5c` |
 | `redlion_lend.wasm` | `899` | `1f99ba9` | `25b70cc59a4c75fc1eef2494cc1a31ccb890487604d73c7e73e5ba50e2e40277` |
 | `redlion_lend_v2.wasm` | `902` | `26ab4a8` | `e2a2d474d8780a8236e4f3dd6b47f325844feaf5aba774c5b56319570e7eb9d7` |
+| `redlion_amm_v3.wasm` | `934` | `72b0d8b` | `e167720cde963b636cee9e7e2f877baf2d6e8aa098ad17688efc7291b191b3a8` |
+| `redlion_bridge.wasm` | `909` | `dcfb944` | `3e7c684f9e01fb8d39e2b467f034c103beb83490f9ed6f6d4d70679f89c3dc23` |
 | `redlion_lend.wasm`, replaced | `886` | `33e4f36` | `9b8e3dc4445b432cd15f0360e98246b59bc3242376a2c5aac387d7d54b9b36e5` |
 
 Review request, assumptions and known limits: [docs/review-amm-lend.md](docs/review-amm-lend.md). They have been

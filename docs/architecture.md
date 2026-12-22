@@ -185,7 +185,7 @@ The delegation belongs to the contract, not to users. Decision for v1: the contr
 | `epoch_secs` | 345 600 (4 days) |
 | `unbonding_secs` | 1 814 400 (21 days, must equal the chain's unbonding time, see audit-prep.md section 6 item 8) |
 | `min_deposit` | 1 ATOM |
-| `max_tvl` | 100 ATOM (`100000000` uatom) for the first launch |
+| `max_tvl` | 100 ATOM (`100000000` uatom) for the first launch; 300 ATOM now |
 | Validators in the set | one at launch (weight 10000 bps); later 15-30, at most 10% weight each (a recommendation: the contract checks only that weights are unique, non-zero, sum to 10000 and number at most 50) |
 | Ticker / decimals | `liATOM` / 6 |
 

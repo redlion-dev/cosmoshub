@@ -1,8 +1,8 @@
 # Security policy
 
-liATOM is open for review by anyone, with any tools or models (see [docs/ai-audit.md](docs/ai-audit.md)). The first
-mainnet launch is capped at 100 ATOM total value (`max_tvl`); the cap is raised only after review passes and time
-without incidents. No third-party paid audit has been done: do not treat the absence of findings as proof of safety.
+liATOM is open for review by anyone, with any tools or models (see [docs/ai-audit.md](docs/ai-audit.md)). The
+launch on mainnet is limited: total value is capped (`max_tvl`, 300 ATOM now, 100 ATOM at first), and the cap is raised
+only after review passes and time without incidents. No third-party paid audit has been done: do not treat the absence of findings as proof of safety.
 
 ## Reporting a vulnerability
 

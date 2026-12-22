@@ -3,7 +3,7 @@
 A document for reviewers. Decision for the first launch: no paid independent audit for the
 first launch. Instead the contract is reviewed by several AI models and the repository is public, so anyone can
 review it with their own models (see [ai-audit.md](ai-audit.md); results in [audit-log.md](audit-log.md)). The
-risk is bounded by `max_tvl` = 100 ATOM. The contract holds users' ATOM and stakes it in its own name.
+risk is bounded by `max_tvl` (100 ATOM at launch, 300 ATOM now). The contract holds users' ATOM and stakes it in its own name.
 
 ## 1. Scope
 
