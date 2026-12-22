@@ -1255,8 +1255,8 @@ fn compute_pool(deps: Deps, env: &Env, cfg: &Config) -> Result<Pool, ContractErr
         .iter()
         .try_fold(Uint128::zero(), |acc, (_, a)| acc.checked_add(*a))?;
 
-    // Not the typed query: it reads every coin of the rewards as a `Decimal256`. Anyone can put coins of any denom
-    // into a validator's rewards pool, and one amount too large for that type would fail the whole query.
+    // Not the typed query: the answer is read leniently, as text, and only the amount of the bond denom
+    // is parsed.
     let rewards: TotalRewards = deps.querier.query(
         &DistributionQuery::DelegationTotalRewards { delegator_address: env.contract.address.to_string() }.into(),
     )?;
@@ -1583,8 +1583,8 @@ mod reward_reading {
     }
 
     #[test]
-    fn a_foreign_reward_too_large_for_a_decimal_is_not_read() {
-        // what the chain answers after somebody donated 10^68 units of an own coin to the validator
+    fn rewards_are_read_as_text_and_only_the_bond_denom_is_parsed() {
+        // an answer with a second denom next to the bond denom
         let json = format!(
             r#"{{"rewards":[{{"validator_address":"val1","reward":[{{"denom":"factory/x/junk","amount":"1{}.000000000000000000"}},{{"denom":"uatom","amount":"1234.900000000000000000"}}]}},{{"validator_address":"val2","reward":[]}}],"total":[]}}"#,
             "0".repeat(68)
