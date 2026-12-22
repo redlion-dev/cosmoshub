@@ -144,7 +144,7 @@ chain rejects the message and the whole call reverts. Only the admin calls `Reba
 
 ## 7. Rewards and fee
 
-- `fee_bps` is taken from rewards, not from deposits or redemptions. Default 1000 (10%), as at Stride.
+- `fee_bps` is taken from rewards, not from deposits or redemptions. 1000 (10%) at launch, 500 (5%) since 22 December 2026.
 - Harvest is public with no reward to the caller in v1: the bot belongs to the project.
 - Rewards are paid to the contract itself (it is its own withdraw address), so they land on its balance.
 
@@ -181,7 +181,7 @@ The delegation belongs to the contract, not to users. Decision for v1: the contr
 
 | Parameter | Value |
 |---|---|
-| `fee_bps` | 1000 |
+| `fee_bps` | 1000; 500 since 22 December 2026 |
 | `epoch_secs` | 345 600 (4 days) |
 | `unbonding_secs` | 1 814 400 (21 days, must equal the chain's unbonding time, see audit-prep.md section 6 item 8) |
 | `min_deposit` | 1 ATOM |

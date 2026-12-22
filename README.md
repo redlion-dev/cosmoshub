@@ -15,7 +15,7 @@ CosmWasm contracts and services that Red Lion builds for Cosmos Hub. This reposi
 ## liATOM
 
 Liquid staking for ATOM on Cosmos Hub, as a single CosmWasm contract (`contracts/liatom-hub`).
-Deposit ATOM (or already staked ATOM, through LSM share tokens), receive `liATOM` (a tokenfactory denom) whose exchange rate grows with staking rewards (10% fee).
+Deposit ATOM (or already staked ATOM, through LSM share tokens), receive `liATOM` (a tokenfactory denom) whose exchange rate grows with staking rewards (5% fee).
 Redemptions run in 4-day epoch batches through the chain's 21-day unbonding; holders can also leave at once as staked ATOM
 (LSM share tokens), but there is no instant redeem into liquid ATOM. The contract does not vote.
 
